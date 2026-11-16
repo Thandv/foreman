@@ -117,8 +117,7 @@ approved work outside Foreman is invisible unless the approval note says so or
 the review notes are supplied with `--notes`. The report lists this, and
 everything else it cannot see, under "Not visible to this debrief".
 
-**What the ledger records for it.** Every approve, reject, cancel, retry and
-reopen is one row in the ledger's `decisions` table, written once and never
+**What the ledger records for it.** Every approve, reject, cancel, retry, reopen, hand landing (`landed`, from `foreman landed`) and dropped dependency (`deps-drop`) is one row in the ledger's `decisions` table, written once and never
 changed (the table refuses an update or a delete, and a row outlives its
 ticket): who decided (`human`, `owner-model`, or `system` for a cancel that
 cascaded from a parent), the whole note (bounded at 16 KB, marked if cut), the
@@ -163,7 +162,7 @@ parent), not from the branch name, and is NULL when git could not say. A
 daemon killed between a merge and its row leaves a `done` ticket with no row:
 the debrief then classes that ticket from the note's wording, as it did
 before, and says `note-wording`. Approvals that did not land write a row too,
-so count landings with `merged = 1` (and closed tickets with
+so count landings with `merged = 1 OR action = 'landed'` (and closed tickets with
 `status_after = 'done'`, which also covers a ticket that merges nothing).
 
 The rows outlive the ticket: `foreman rm <id>` removes the ticket and its
