@@ -206,3 +206,27 @@ test('the epic-level count of human approvals also counts landed rows', () => {
   const doc = collectDebrief(store, epic2.id);
   assert.ok(doc.notVisible.some((l) => /human approval\(s\) here/.test(l)));
 });
+
+test('an earlier approve with no row stays an approve when the ticket is later landed by hand from failed', () => {
+  F();
+  const epic3 = store.addTask({ title: 'Synthetic epic, approved then landed', prompt: 'One ticket.', isEpic: true, playbook: 'soft', kind: 'general' });
+  store.setStatus(epic3.id, 'blocked', epic3.title);
+  const t0 = ticket(epic3, 'Approved without a row, failed, then landed by hand');
+  toGate(t0);
+  // An approve from before the decisions table (or a daemon killed before its row): only the status event is left.
+  store.decide(t0.id, true, undefined, 'human');
+  const approvedAt = clock;
+  tick(5);
+  store.setStatus(t0.id, 'failed', 'main check broke');
+  // Minutes, not an hour, later: only the one-second lower bound keeps the approve out of the landed row's reach.
+  tick(20);
+  store.addDecision({
+    taskId: t0.id, runId: null, action: 'landed', actor: 'human', note: 'landed by hand: fixed it on main', statusAfter: 'done',
+    extra: { statusBefore: 'failed', commit: SHA },
+  });
+  const landedAt = clock;
+  tick();
+  store.setStatus(t0.id, 'done', null);
+  const t = collectDebrief(store, epic3.id).tickets.find((x) => x.id === t0.id)!;
+  assert.deepEqual(t.operator.map((o) => [o.action, o.at]), [['approve', approvedAt], ['landed', landedAt]]);
+});
