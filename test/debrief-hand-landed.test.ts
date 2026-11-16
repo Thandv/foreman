@@ -114,7 +114,19 @@ store.addDecision({
   landedTree: 'f'.repeat(40), extra: { statusBefore: 'failed', commit: SHA },
 });
 const landedAtMs = clock;
+// The done event lands a minute after the row, so the task's updatedAt cannot stand in for the row's time.
+tick();
 store.setStatus(byHand.id, 'done', null);
+
+// Landed by hand from the gate: the done event follows awaiting-approval, so the status trail reads it as an approve too.
+const fromGate = ticket(epic2, 'Landed by hand from the gate');
+toGate(fromGate);
+store.setStatus(fromGate.id, 'awaiting-approval', null);
+store.addDecision({
+  taskId: fromGate.id, runId: null, action: 'landed', actor: 'human', note: `landed by hand: commit ${SHA}`, statusAfter: 'done',
+  extra: { statusBefore: 'awaiting-approval', commit: SHA },
+});
+store.setStatus(fromGate.id, 'done', null);
 
 const upstream = ticket(epic2, 'Upstream that is canceled');
 store.setStatus(upstream.id, 'canceled', 'canceled by operator');
@@ -129,7 +141,7 @@ store.addDecision({ taskId: dropper.id, runId: null, action: 'deps-drop', actor:
 const cascade2 = ticket(epic2, 'Real cascade', { deps: [dead.id] });
 tick();
 store.setStatus(cascade2.id, 'failed', `dependency ${dead.id} ended as failed`);
-return { epic2, byHand, upstream, waits, dropper, cascade2, landedAtMs };
+return { epic2, byHand, fromGate, upstream, waits, dropper, cascade2, landedAtMs };
 }
 let fixture: ReturnType<typeof build> | undefined;
 const F = (): ReturnType<typeof build> => (fixture ??= build());
@@ -140,17 +152,33 @@ test('a landed decisions row is the ticket\'s landing, in --json and in the .md'
   const t = report.collect.tickets.find((x) => x.id === byHand.id)!;
   assert.equal(t.landing.merged, true);
   assert.equal(t.landing.at, landedAtMs);
-  assert.notEqual(t.timing.decidedAt, null);
+  assert.equal(t.timing.decidedAt, landedAtMs);
   assert.equal(t.timing.landedAt, landedAtMs);
   assert.ok(report.collect.timeline.some((e) => e.ticket === byHand.id && e.what === `landed by hand: commit ${SHA}`));
   assert.ok(t.operator.some((o) => o.action === 'landed'));
   const json = JSON.parse(fs.readFileSync(paths.json, 'utf8')) as { collect: { tickets: Array<{ id: string; landing: { merged: boolean }; timing: { decidedAt: number | null; landedAt: number | null } }> } };
   const j = json.collect.tickets.find((x) => x.id === byHand.id)!;
   assert.equal(j.landing.merged, true);
-  assert.notEqual(j.timing.decidedAt, null);
+  assert.equal(j.timing.decidedAt, landedAtMs);
   assert.notEqual(j.timing.landedAt, null);
   const md = fs.readFileSync(paths.md, 'utf8');
   assert.ok(md.includes(`landed by hand: commit ${SHA}`), 'the .md carries the commit');
+});
+
+test('a hand landing from the gate is one landed action, not an approve, and is not agreed', () => {
+  const { epic2, fromGate } = F();
+  const t = collectDebrief(store, epic2.id).tickets.find((x) => x.id === fromGate.id)!;
+  assert.deepEqual(t.operator.map((o) => o.action), ['landed']);
+  assert.equal(t.gateDisagreement.class, 'corrected-at-gate');
+  assert.equal(t.gateDisagreement.how, 'note-wording');
+  assert.ok(t.gateDisagreement.signals.some((s) => s.includes('landed by hand')));
+});
+
+test('a hand landing from failed is corrected-at-gate, not unknown', () => {
+  const { epic2, byHand } = F();
+  const t = collectDebrief(store, epic2.id).tickets.find((x) => x.id === byHand.id)!;
+  assert.equal(t.gateDisagreement.class, 'corrected-at-gate');
+  assert.ok(t.gateDisagreement.signals.some((s) => s.includes('landed by hand')));
 });
 
 test('a deps-drop row names its dependency in the trail and in operator actions', () => {
