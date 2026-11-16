@@ -2207,4 +2207,4 @@ const code = await main().catch((err: unknown) => {
   process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
   return 1;
 });
-if (code >= 0) process.exit(code);
+if (code >= 0) process.stdout.write('', () => process.exit(code));

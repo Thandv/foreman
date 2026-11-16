@@ -712,7 +712,7 @@ export function openLedgerForReceipt(dbPath: string): Store {
       store.spentToday();
       store.addReceipt({ kind: 'debrief:probe', provider: 'none', model: 'none', local: true });
     } finally {
-      db.exec('ROLLBACK');
+      if (db.isTransaction) db.exec('ROLLBACK');
     }
   } catch (err) {
     db.close();
