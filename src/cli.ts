@@ -10,6 +10,7 @@ import {
   backupMb, backupNow, backupSettings, requireNoInterruptedRestore, restoreFrom, sameDiskWarning,
 } from './backup.ts';
 import { runDrill } from './drill.ts';
+import { recordIndependentReview } from './verify/independentReview.ts';
 import { localOnly, modeSummary } from './localOnly.ts';
 import { sandboxSummary } from './security/sandbox.ts';
 import { probeCloud } from './models.ts';
@@ -61,6 +62,8 @@ const USAGE = `foreman — parallel agent mission control
   foreman landed <taskId> --commit <sha> [--by <ticketId>] [--note <text>]
                                           record work you landed by hand: the ticket becomes done and its
                                           dependents are revived (refused unless the commit is on the base branch)
+  foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>
+                                          record your independent review of the latest run's tree (no daemon)
   foreman deps <taskId> --drop <depId>    drop one dependency edge (refused on a running ticket; there is no --add)
   foreman approve <taskId> [--note <text>] accept the staged artifacts (waits for the merge and its check)
                                           --as-is <tree sha> lands work that changed after its review, by naming
@@ -976,6 +979,28 @@ async function main(): Promise<number> {
               'land it by hand or requeue it as --kind code\n'
             : `NOT MERGED: merge-on-approve is off for this ticket — its work is still in ${where}; land it by hand\n`,
         );
+      }
+      return 0;
+    }
+    case 'attach-review': {
+      // In-process, like `drill`: it writes the record and an artifact row; no daemon is involved.
+      const taskId = args._[1];
+      const usage = 'usage: foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>';
+      if (!taskId) throw new Error(usage);
+      for (const key of ['verdict', 'tree']) {
+        if (args.flags[key] === true) throw new Error(`--${key} needs its value\n${usage}`);
+      }
+      const verdict = flagStr(args, 'verdict');
+      const tree = flagStr(args, 'tree');
+      if (!verdict || !['land', 'fix', 'reject'].includes(verdict)) throw new Error(`--verdict must be land, fix or reject\n${usage}`);
+      if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`--tree must be a 40 to 64 digit lowercase hex git tree id\n${usage}`);
+      const store = new Store(config.dbPath);
+      try {
+        const run = store.latestRun(taskId);
+        recordIndependentReview(store, taskId, { verdict, tree });
+        process.stdout.write(`recorded: independent review ${verdict} for tree ${tree} on run ${run!.id}\n`);
+      } finally {
+        store.close();
       }
       return 0;
     }

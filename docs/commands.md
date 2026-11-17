@@ -1,7 +1,7 @@
 ## Commands
 
 ```
-serve · stop · add · ls · show · approve · landed · deps · reject · cancel · retry [--note] · reopen [--note] · rm · watch · demo
+serve · stop · add · ls · show · approve · landed · attach-review · deps · reject · cancel · retry [--note] · reopen [--note] · rm · watch · demo
 doctor      probe every model, runner and agent
 receipts    spend ledger — today, or one task
 verdict     the council's opinions for a task
@@ -78,6 +78,22 @@ root; its artifacts stay.
 part appears only when `--by` was given. `GET /api/state` carries the same facts on each ticket as
 `landed: { commit, landedTree, by, actor, at }` (null when the ticket was not landed by hand), and
 `GET /api/tasks/:id` lists the full row under `decisions`.
+
+### `foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>`
+
+Attaches your independent review of the ticket's latest run. It writes `<artifactRoot>/<runId>.independent-review.<n>.json`
+(never overwritten) and an `independent-review` artifact row on that run, and prints
+`recorded: independent review <verdict> for tree <tree> on run <runId>`. `--tree` is a 40 to 64 digit lowercase hex tree id.
+A bad `--verdict` or `--tree`, a flag with no value, an unknown task or one with no run is refused: the reason is printed,
+the exit is non-zero, and nothing is written.
+
+`FOREMAN_INDEPENDENT_REVIEW` is `off` by default; `required` holds every landing in a repo until a review is attached
+(see [configuration.md](configuration.md)). Four holds, each naming this command: **H1** the newest verdict is `fix` or
+`reject`; **H2** it names another tree than the one landing, or there is no reviewed tree to compare; **H3** the record is
+missing, not valid, or was changed after it was attached; **H4** none is attached. Only a `land` verdict for the tree being
+landed lifts a hold; `approve --as-is` does not, so attach a `land` verdict for the tree you accept.
+
+It runs in-process, so it needs no daemon, and it is refused inside a worker run (`FOREMAN_RUN_ID` set).
 
 ### `foreman cancel <taskId> [--note <text>] [--cascade]`
 
