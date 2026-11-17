@@ -281,3 +281,32 @@ test('recordIndependentReview leaves another call\'s tmp file alone and lands as
     assert.equal(fs.readFileSync(tmp, 'utf8'), 'another call is mid-write', 'the other call\'s tmp file is still there');
   } finally { await f.done(); }
 });
+
+test('recordIndependentReview removes its own tmp file: on success and after the number is taken', async () => {
+  const f = await reviewed();
+  try {
+    const at = (n: number, ext = ''): string => path.join(config.artifactRoot, `${f.run().id}.independent-review.${n}.json${ext}`);
+    fs.mkdirSync(config.artifactRoot, { recursive: true });
+    fs.writeFileSync(at(1), 'taken');
+    attach(f, 'land');
+    assert.equal(fs.readFileSync(at(1), 'utf8'), 'taken', 'the taken number is never overwritten');
+    assert.equal(fs.existsSync(at(2)), true, 'landed as .2.json');
+    assert.equal(fs.existsSync(at(1, '.tmp')), false, 'its tmp for the taken number is removed');
+    assert.equal(fs.existsSync(at(2, '.tmp')), false, 'its tmp for the landed number is removed');
+  } finally { await f.done(); }
+});
+
+test('recordIndependentReview removes its own tmp file when the write fails part way', async (t) => {
+  const f = await reviewed();
+  try {
+    const tmp = path.join(config.artifactRoot, `${f.run().id}.independent-review.1.json.tmp`);
+    const real = fs.writeFileSync;
+    const m = t.mock.method(fs, 'writeFileSync', (...a: Parameters<typeof fs.writeFileSync>) => {
+      real(...a); // the file now exists with bytes in it, as after a short write
+      throw Object.assign(new Error('EFBIG: file too large, write'), { code: 'EFBIG' });
+    });
+    try { assert.throws(() => attach(f, 'land'), /EFBIG/); } finally { m.mock.restore(); }
+    assert.equal(fs.existsSync(tmp), false, 'the partial tmp file is removed');
+    assert.equal(f.store.artifactsForTask(f.id).some((a) => a.type === 'independent-review'), false, 'no record row');
+  } finally { await f.done(); }
+});

@@ -23,10 +23,11 @@ export function recordIndependentReview(store: Store, taskId: string, r: { verdi
   for (let n = 1; ; n++) {
     const file = path.join(config.artifactRoot, `${run.id}.independent-review.${n}.json`);
     const tmp = `${file}.tmp`;
-    let wrote = false;
+    let wrote = false; // this call created tmp, so it removes it, even after a failed write
     try {
-      fs.writeFileSync(tmp, body, { flag: 'wx' });
+      const fd = fs.openSync(tmp, 'wx');
       wrote = true;
+      try { fs.writeFileSync(fd, body); } finally { fs.closeSync(fd); }
       fs.linkSync(tmp, file); // fails if the file exists: never overwrites
     } catch (e) {
       if (wrote) fs.rmSync(tmp, { force: true }); // a tmp this call did not create belongs to another call
