@@ -11,7 +11,7 @@ const end = source.indexOf('return -1; // stay alive', start);
 const serve = source.slice(start, end);
 
 test('serve installs its SIGINT, SIGTERM and SIGHUP listeners before it announces "foreman up"', () => {
-  assert.ok(start > 0 && end > start, 'the serve branch is in cli.ts');
+  assert.ok(start > 0 && end > start, 'the serve branch is in daemon.ts');
   const up = serve.indexOf('foreman up —');
   assert.ok(up > 0, 'the announcement is in the serve branch');
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
