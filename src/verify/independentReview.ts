@@ -52,6 +52,9 @@ export function independentReviewCheck(store: Store, task: Task, run: Run | null
     if (!row) return ask('required and none attached');
     const m = /record sha256 ([0-9a-f]{64})$/.exec(row.summary ?? '');
     if (!match) return ask('there is no reviewed tree to compare against');
+    // A regular file of record size only: a FIFO would block the daemon loop, a huge file bloat it, a link point elsewhere.
+    const st = fs.lstatSync(row.path);
+    if (!st.isFile() || st.size > 4 * 1024 * 1024) return ask('the record is missing or unreadable');
     const bytes = fs.readFileSync(row.path);
     if (!m || createHash('sha256').update(bytes).digest('hex') !== m[1]) return ask('the record was changed after it was attached');
     const v = JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;

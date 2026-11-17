@@ -2,6 +2,7 @@ import { scratchDir } from './env.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../src/queue.ts';
@@ -105,6 +106,55 @@ test('H3: a record that is deleted, not JSON, or edited after it was attached ho
 
     fs.writeFileSync(file, good);
     assert.equal(holdOf(f), null, 'put back, it is the record again');
+  } finally { await f.done(); }
+});
+
+/** A record whose row carries its true sha256, so only the record's content decides. */
+const forge = (f: F, body: string): void => {
+  const file = path.join(path.dirname(rowOf(f).path), `${f.run().id}.forged.${Math.random().toString(36).slice(2)}.json`);
+  fs.writeFileSync(file, body);
+  const hex = createHash('sha256').update(body).digest('hex');
+  f.store.addArtifact({ runId: f.run().id, taskId: f.id, type: 'independent-review', path: file, summary: `independent review: forged; record sha256 ${hex}` });
+  stamp(f);
+};
+
+test('H3: a record that is not JSON, not valid, or for another ticket or run holds even with a matching sha256', async () => {
+  const f = await reviewed();
+  try {
+    attach(f, 'land'); stamp(f);
+    const good = JSON.parse(fs.readFileSync(rowOf(f).path, 'utf8')) as Record<string, unknown>;
+    forge(f, 'not json at all');
+    assert.match(holdOf(f) ?? '', /^independent review: the record is missing or unreadable; /);
+    for (const bad of [{ version: 2 }, { verdict: 'maybe' }, { tree: 'abc' }, { taskId: 't_other' }, { runId: 'r_other' }]) {
+      forge(f, `${JSON.stringify({ ...good, ...bad })}\n`);
+      assert.match(holdOf(f) ?? '', /^independent review: the record is not valid; /, JSON.stringify(bad));
+    }
+    forge(f, `${JSON.stringify(good)}\n`);
+    assert.equal(holdOf(f), null, 'the same record, forged the same way, clears it');
+    f.store.db.prepare('UPDATE artifacts SET summary = ? WHERE id = ?').run('independent review: land', rowOf(f).id);
+    assert.match(holdOf(f) ?? '', /^independent review: the record was changed after it was attached; /, 'a row without a sha256');
+  } finally { await f.done(); }
+});
+
+test('H3: a record that is a link holds, and is not followed', async () => {
+  const f = await reviewed();
+  try {
+    attach(f, 'land');
+    const file = rowOf(f).path;
+    const copy = `${file}.copy`;
+    fs.copyFileSync(file, copy);
+    fs.rmSync(file); fs.symlinkSync(copy, file);
+    assert.match(holdOf(f) ?? '', /^independent review: the record is missing or unreadable; /);
+  } finally { await f.done(); }
+});
+
+test('a ticket that does not land (no repo, or no merge on approve) is not held and nothing is read; no run is H4', async () => {
+  const f = await reviewed();
+  try {
+    const throwing = { artifactsForTask: () => { throw new Error('read'); } } as unknown as Store;
+    assert.equal(independentReviewCheck(throwing, { ...f.task(), repo: null }, f.run(), { acceptTree: null }), null);
+    assert.equal(independentReviewCheck(throwing, { ...f.task(), mergeOnApprove: false }, f.run(), { acceptTree: null }), null);
+    assert.match(independentReviewCheck(throwing, f.task(), null, { acceptTree: f.tree }) ?? '', /^independent review: required and none attached; /);
   } finally { await f.done(); }
 });
 
