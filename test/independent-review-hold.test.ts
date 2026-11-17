@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { config } from '../src/config.ts';
 import { Store } from '../src/queue.ts';
 import { applyApproval as approveChecked, hardHumanReason, ownerGate, reviewHolds } from '../src/gate.ts';
 import { Scheduler } from '../src/scheduler.ts';
@@ -265,5 +266,18 @@ test('recordIndependentReview refuses bad input and writes nothing', async () =>
     attach(f, 'land'); attach(f, 'land');
     const rows = f.store.artifactsForTask(f.id).filter((a) => a.type === 'independent-review');
     assert.equal(new Set(rows.map((r) => r.path)).size, 2, 'a second record never overwrites the first');
+  } finally { await f.done(); }
+});
+
+test('recordIndependentReview leaves another call\'s tmp file alone and lands as the next number', async () => {
+  const f = await reviewed();
+  try {
+    const runId = f.store.latestRun(f.id)!.id;
+    const tmp = path.join(config.artifactRoot, `${runId}.independent-review.1.json.tmp`);
+    fs.mkdirSync(config.artifactRoot, { recursive: true });
+    fs.writeFileSync(tmp, 'another call is mid-write');
+    attach(f, 'land');
+    assert.equal(fs.existsSync(path.join(config.artifactRoot, `${runId}.independent-review.2.json`)), true, 'landed as .2.json');
+    assert.equal(fs.readFileSync(tmp, 'utf8'), 'another call is mid-write', 'the other call\'s tmp file is still there');
   } finally { await f.done(); }
 });
