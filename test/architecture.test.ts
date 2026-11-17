@@ -195,6 +195,7 @@ const ENV_READS: Record<string, string[]> = {
   'src/trace.ts': ['FOREMAN_TRACE_KEY', 'FOREMAN_TRACE_SINK'],
   'src/verify/council.ts': ['FOREMAN_COUNCIL_NUM_CTX', 'FOREMAN_HIGH_PRIORITY'],
   'src/verify/crewReview.ts': ['FOREMAN_CREW_REVIEW'],
+  'src/verify/independentReview.ts': ['FOREMAN_INDEPENDENT_REVIEW'],
   'src/verify/slots.ts': ['FOREMAN_MAX_VERIFIES'],
   'src/verify/testSlot.ts': ['FOREMAN_SLOT_WAIT_MS'],
   'src/verify/tests.ts': ['FOREMAN_TEST_KEEP_ENV', 'FOREMAN_TEST_REAL_HOME', 'FOREMAN_TEST_TIMEOUT_MIN'],
