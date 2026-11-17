@@ -23,11 +23,14 @@ export function recordIndependentReview(store: Store, taskId: string, r: { verdi
   for (let n = 1; ; n++) {
     const file = path.join(config.artifactRoot, `${run.id}.independent-review.${n}.json`);
     const tmp = `${file}.tmp`;
+    let wrote = false;
     try {
       fs.writeFileSync(tmp, body, { flag: 'wx' });
+      wrote = true;
       fs.linkSync(tmp, file); // fails if the file exists: never overwrites
     } catch (e) {
-      fs.rmSync(tmp, { force: true });
+      if (wrote) fs.rmSync(tmp, { force: true }); // a tmp this call did not create belongs to another call
+
       if ((e as NodeJS.ErrnoException).code === 'EEXIST' && n < 10_000) continue;
       throw e;
     }
