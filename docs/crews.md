@@ -98,8 +98,8 @@ is new: after a rollout every cached review misses once, which costs one paid re
 for each ticket in flight.
 
 With `--repo`, the planner and the plan critic get a zero-token repo snapshot
-(tracked files, the README, and any file the ask names) — they have no tools,
-so without it they plan blind. Planning has its own timeout
+(tracked files, the README, and any file the ask names) — they are offered no tools, no MCP
+servers and no user settings or CLAUDE.md, so without it they plan blind. Planning has its own timeout
 (`FOREMAN_PLAN_TIMEOUT_MS`, default 8 min).
 
 The senior's review of a plan is kept, not only printed. Each note that names a
