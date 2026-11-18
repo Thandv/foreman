@@ -128,6 +128,22 @@ ticket's test command, read-only git) and are told so in their brief; other
 tools go through an `npm run` script that lands in the reviewed diff.
 `FOREMAN_CLAUDE_ALLOWED_TOOLS` (`;`-separated, or `none`) replaces the list.
 
+What the CLI *offers* is limited as well (`--tools`, `workerToolSet` in `src/runners/cliRunners.ts`). The tool sets by lane:
+
+| Lane | Tools offered |
+|---|---|
+| Owner (planner, gate, reviewers, chat via the CLI) | none, and no MCP servers |
+| `claude-code` worker | `Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop` |
+| `claude-code` worker whose playbook grants the web (S0/S1 only, never S2) | the above plus `WebSearch` (when granted) and `WebFetch` (when a host is granted) |
+
+`Monitor` and `TaskStop` are there because workers use them to watch and stop their own background test runs. Nothing
+else is offered: no `Agent`, `Workflow`, `Skill`, `ScheduleWakeup`, `ToolSearch`, worktree, push, message or cron tool.
+The allow and deny rules above still apply to what is offered, and an allow rule for a tool outside the set (say
+`WebSearch` in `FOREMAN_CLAUDE_ALLOWED_TOOLS` on a playbook without the web) no longer has any effect. To offer such a
+tool, add it with `--tools <Tool>` in `FOREMAN_CLAUDE_ARGS`: the CLI (2.1.316) merges repeated `--tools` flags, so an
+operator `--tools` adds to the set and cannot narrow it. `npm run live:tool-isolation` checks all three lanes against a
+real signed-in CLI (see [Tests](tests.md)).
+
 A `claude-code` worker does not run as your own CLI. It gets its own config
 directory (`CLAUDE_CONFIG_DIR`, under `$FOREMAN_HOME/claude-config` or
 `FOREMAN_CLAUDE_CONFIG_DIR`) holding a Foreman-written `CLAUDE.md`, only the
