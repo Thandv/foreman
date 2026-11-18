@@ -18,6 +18,7 @@
     "drill": "node src/cli.ts drill",
     "export:scope-corpus": "node scripts/export-scope-corpus.ts",
     "verify": "bash scripts/verify.sh",
+    "live:tool-isolation": "node scripts/live-tool-isolation.ts",
     "leak-scan": "node scripts/leak-scan.ts"
   },
   "license": "Apache-2.0",

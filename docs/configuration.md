@@ -82,11 +82,11 @@ overrides a persona's server URL (default `http://127.0.0.1:<port>/v1`, `src/ali
 | `FOREMAN_MAX_PLAN_TICKETS` | `30` | Most tickets a plan an operator hands in over the wire (edited or written by hand) may hold. The owner's own plan stays capped at 12 | `src/assistant/crewPlan.ts` |
 | `FOREMAN_PLAN_TIMEOUT_MS` | `480000` | Time allowed to produce a plan | `src/assistant/crewPlan.ts` |
 | `FOREMAN_CLAUDE_BIN` | `claude` | The Claude CLI binary | `src/runners/cliRunners.ts`, `src/models.ts`, `src/assistant/ownerCall.ts` |
-| `FOREMAN_CLAUDE_ARGS` | unset | Extra arguments for the Claude CLI, split on whitespace | `src/runners/cliRunners.ts` |
+| `FOREMAN_CLAUDE_ARGS` | unset | Extra arguments for the Claude CLI, split on whitespace; placed last, so they override Foreman's own flags, except `--tools`: the CLI merges repeated `--tools` flags, so a `--tools` here adds to the worker's set (`Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop`, plus web tools a playbook grants) and cannot narrow it | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_PERMISSION_MODE` | `acceptEdits` | `--permission-mode` passed to the Claude CLI | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_CONFIG_DIR` | `$FOREMAN_HOME/claude-config` | Folder all worker config directories live under | `src/runners/claudeIsolation.ts` |
 | `FOREMAN_CLAUDE_ENV_ALLOW` | unset | Extra environment variable names (comma or space separated, exact) a worker may inherit from the daemon | `src/runners/claudeIsolation.ts` |
-| `FOREMAN_CLAUDE_ALLOWED_TOOLS` | the slot wrapper, `npm run`, `npx tsc`, `node --test`, read-only git, plus web tools a playbook grants | `;`-separated replacement for the worker's allowed-tools list; `none` allows nothing extra | `src/runners/cliRunners.ts` |
+| `FOREMAN_CLAUDE_ALLOWED_TOOLS` | the slot wrapper, `npm run`, `npx tsc`, `node --test`, read-only git, plus web tools a playbook grants | `;`-separated replacement for the worker's allowed-tools list; `none` allows nothing extra. A rule for a tool the worker is not offered (`--tools`) has no effect; offer it with `--tools` in `FOREMAN_CLAUDE_ARGS` | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_DISALLOWED_TOOLS` | `npm test`, `npm t`, `npm run test`, `npm run verify`, and web tools a playbook does not grant | `;`-separated replacement for the worker's denied-tools list; `none` denies nothing | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_RESUME` | on | `off` stops a repair round resuming the worker's previous Claude session | `src/scheduler.ts` |
 | `FOREMAN_CODEX_BIN` | `codex` | The Codex CLI binary | `src/runners/cliRunners.ts` |
