@@ -25,14 +25,15 @@ test('serve prints its startup lines (home, mode, sandbox, foreman up), stops on
     fs.rmSync(parent, { recursive: true, force: true });
   });
   let out = '';
-  const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => child.on('exit', (c, s) => resolve([c, s])));
+  const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => child.on('close', (c, s) => resolve([c, s])));
   child.stderr.on('data', (d) => { out += d; });
   await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no trace line in 30 s: ${out}`)), 30_000);
     child.stdout.on('data', (d) => {
       out += d;
-      if (/^trace .*$/m.test(out)) resolve();
+      if (/^trace .*$/m.test(out)) { clearTimeout(timer); resolve(); }
     });
-    void ended.then(() => reject(new Error(`serve exited before "foreman up": ${out}`)));
+    void ended.then(() => { clearTimeout(timer); reject(new Error(`serve exited before "foreman up": ${out}`)); });
   });
   child.kill('SIGTERM');
   const [code, signal] = await ended;

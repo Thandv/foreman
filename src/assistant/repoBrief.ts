@@ -8,8 +8,8 @@ import { gitTimeoutOpts } from '../gitTimeout.ts';
 /**
  * A zero-token snapshot of the target repo for the planner and the plan critic.
  *
- * Both reach Claude through `ownerCall`, which disables every tool on purpose
- * (see DISALLOWED_TOOLS there), so before this existed they planned against a
+ * Both reach Claude through `ownerCall`, which offers the model no tools, no MCP
+ * servers and no user settings or CLAUDE.md on purpose (see ownerIsolationArgs), so before this existed they planned against a
  * bare path. Observed on an earlier epic: the ask said "SPEC.md is binding,
  * read it first", the planner could not, and it ticketed a scaffold that was
  * already committed while the critic flagged vendored libraries as missing.

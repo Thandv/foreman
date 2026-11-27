@@ -291,9 +291,22 @@ export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<
 }
 
 /**
+ * The built-in tools a worker is offered (`--tools`, one comma-joined argument): the coding set and nothing else, so
+ * the CLI does not also offer Agent, Workflow, Skill, ScheduleWakeup, ToolSearch, worktree, push, message or cron
+ * tools. Monitor and TaskStop are in it because run logs show workers use them to watch and stop their own
+ * background test runs (Monitor in 79 runs, TaskStop in 18). WebSearch / WebFetch only when workerWebTools grants
+ * them (never for S2); the allow and deny rules are separate and unchanged.
+ */
+export function workerToolSet(task: Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
+  const web = workerWebTools(task).map((t) => t.replace(/\(.*$/, ''));
+  return ['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'Monitor', 'TaskStop', ...new Set(web)];
+}
+
+/**
  * Web search and per-host fetch for a worker whose playbook grants them (`"web": { search, domains }`, research), and
  * only for an S0/S1 ticket: an S2 ticket's text must not leave the machine, and a search query is text leaving it.
- * Reviewers run with no tools at all. The rules limit the WebFetch TOOL, not the worker's network (README, "web").
+ * Reviewers run in the owner lane (ownerCall), which is offered no tools, no MCP servers and no user settings or
+ * CLAUDE.md, so they get none of these. The rules limit the WebFetch TOOL, not the worker's network (README, "web").
  */
 export function workerWebTools(task: Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
   // Granted only for a sensitivity that is known to allow text to leave the machine: an unset one fails closed.
@@ -411,6 +424,7 @@ export const claudeCodeSpec: CliSpec = {
       // Variadic: each must be followed by another flag, never by a positional.
       ...workerShellAllowlist(task),
       ...workerShellDenylist(task),
+      '--tools', workerToolSet(task).join(','),
       '--permission-mode', process.env['FOREMAN_CLAUDE_PERMISSION_MODE'] ?? 'acceptEdits',
       ...(model ? ['--model', model] : []),
       ...(tier ? ['--max-turns', String(tierMaxTurns(tier))] : []),
