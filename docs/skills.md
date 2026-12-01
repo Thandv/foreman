@@ -44,8 +44,9 @@ foreman skills                          # loaded skills, refused ones with reaso
 foreman skills show software dev        # exactly the block that role's brief carries
 ```
 
-Both read `FOREMAN_SKILLS_DIR` from the shell they run in, as does the `skills:` line of
-`foreman doctor` — the daemon uses the value it was started with.
+Both read `FOREMAN_SKILLS_DIR` from the shell they run in — the daemon uses the value it was
+started with. `foreman doctor` prints the daemon's own (`skills (daemon): …`), and this shell's
+under it (`skills (this shell's environment): …`) only when the two differ.
 
 **A ticket's own skills.** A ticket may name up to two skills that replace its role's default — a bug
 with an unknown cause is better served by a debugging procedure than by "write the test first". The
