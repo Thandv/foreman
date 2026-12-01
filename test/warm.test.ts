@@ -34,7 +34,8 @@ test('doctor reads residency before its /api/doctor pings, which load models, so
   try {
     const out = await new Promise<string>((resolve) => {
       execFile(process.execPath, [path.join(import.meta.dirname, '..', 'src', 'cli.ts'), 'doctor'], {
-        env: { ...process.env, FOREMAN_PORT: String(port), FOREMAN_OLLAMA_URL: `http://127.0.0.1:${port}` },
+        // FOREMAN_LOCAL_ONLY=0: doctor's probe of this shell's own mode then runs no `claude` binary.
+        env: { ...process.env, FOREMAN_PORT: String(port), FOREMAN_OLLAMA_URL: `http://127.0.0.1:${port}`, FOREMAN_LOCAL_ONLY: '0' },
         timeout: 60_000,
       }, (_err, stdout, stderr) => resolve(`${stdout}${stderr}`));
     });

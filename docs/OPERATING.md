@@ -40,7 +40,10 @@ a parent also cancels its descendants.
   when the file fails its integrity check or is not a Foreman database (no `tasks`, `runs` or `events` table), and it moves the current database aside as `foreman.db.before-restore-<timestamp>` rather than deleting it.
   Stop the daemon first (`foreman stop`), restore, then `foreman serve`.
 - **Doctor.** `foreman doctor` probes the models, runners, agents and budget, and runs a scratch-jail check that the
-  suite wrapper a worker uses works from inside a jail. `--bench` scores each local model and re-points the roster;
+  suite wrapper a worker uses works from inside a jail. Its mode and skills lines are the daemon's, labelled
+  `(daemon)`; the shell running doctor may not share the daemon's environment (a launchd job has its own), so its own
+  value follows, labelled `(this shell's environment)`, where the two differ. With no daemon answering, doctor says
+  so, prints only this shell's lines, labelled the same way, and exits 1. `--bench` scores each local model and re-points the roster;
   `--latency [--n N]` prints median and p90 time per stage over the last N runs (default 20). These two read the
   database directly and need no daemon.
 - **Restart.** There is no `restart` command. Run `foreman stop` (it waits up to 90 seconds for in-flight work to wind
