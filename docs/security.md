@@ -107,7 +107,7 @@ commands under macOS `sandbox-exec`.
 
 | Value | What happens |
 |---|---|
-| `tests` (default) | The repo's test command, playbook checks, `shell` tickets, the `api` runner's `run_shell` and `use_tool` (a catalog tool), the post-merge check and a worker's own suite run (`src/verify/testSlot.ts`) run sandboxed. |
+| `tests` (default) | The repo's test command, playbook checks, `shell` tickets, the `api` runner's `run_shell` and `use_tool` (a catalog tool), the post-merge check and whatever a `claude-code` worker runs through the slot wrapper (`src/verify/testSlot.ts`: its suite, a test file, the typecheck, a project script) run sandboxed. |
 | `all` | Accepted, and reserved for sandboxing the worker too. **In this build it behaves exactly as `tests`**; `serve` says so at start. |
 | `off` | No sandbox: everything runs as it did before. This is the rollback — set it and restart. |
 
@@ -156,7 +156,10 @@ stat-ed (a program can see that they are directories); nothing in them can. Two 
 - **The `claude-code` and `codex-cli` workers themselves are not sandboxed.** A worker session
   still runs as you, with your files and the daemon's API in reach. Only the commands listed above
   are confined. A worker's own suite run goes through the slot wrapper, which takes its verify
-  slot from the daemon *outside* the sandbox and then runs the suite *inside* it.
+  slot from the daemon *outside* the sandbox and then runs the suite *inside* it. A `claude-code`
+  worker runs project code (its tests, the typecheck, an npm script) only through that wrapper:
+  the commands it may run directly are the wrapper and `git status`/`diff`/`log`/`show`, and those
+  run outside the sandbox.
 - Foreman's own git calls in a jail, and dependency provisioning (`npm ci`), are not sandboxed.
 - Loopback is every address of this machine: any local service that is not on the closed-port
   list (Ollama, a gateway, a dev server) can be called from a test command. The list is a

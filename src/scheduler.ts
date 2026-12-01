@@ -1,5 +1,5 @@
 import { checkMain, repoHead } from './postMerge.ts';
-import { boundSummary, testSlotCommand, workerShellAllowlist, workerShellDenylist } from './runners/cliRunners.ts';
+import { boundSummary, testSlotCommand, workerShellAllowlist, workerShellDenylist, workerToolSet } from './runners/cliRunners.ts';
 import { cloudFallback } from './localOnly.ts';
 import { abortCause, abortFor } from './abort.ts';
 import { deadlineNote, RunClock } from './runClock.ts';
@@ -281,8 +281,9 @@ export function repairOpening(previous: PreviousRound | null | undefined, resume
  * Facts the store has learned about this repo, folded into the worker brief.
  * static-first for prompt-cache hits: role prompt and hard constraints lead,
  * per-ticket text (brief, repair notes, remembered facts) trails.
+ * `suiteCmd`: what the slot wrapper runs in this ticket's jail when given no command (shellBrief); unset, the ticket's own.
  */
-export function briefFor(store: Store, task: Task, selfRoot?: string, isSelf?: boolean, previous?: PreviousRound | null): string {
+export function briefFor(store: Store, task: Task, selfRoot?: string, isSelf?: boolean, previous?: PreviousRound | null, suiteCmd?: string | null): string {
   const parts: string[] = [];
   // Crew ticket (playbook + role, no explicit agent): lead with the role's
   // system prompt + hard constraints, same "persona text first, ticket text
@@ -301,7 +302,7 @@ export function briefFor(store: Store, task: Task, selfRoot?: string, isSelf?: b
   parts.push(task.prompt);
   const acceptance = acceptanceBrief(task);
   if (acceptance) parts.push(acceptance);
-  const shell = shellBrief(task);
+  const shell = shellBrief(task, suiteCmd);
   if (shell) parts.push(shell);
   const core = coreGuardBrief(task, selfRoot, isSelf);
   if (core) parts.push(core);
@@ -333,16 +334,23 @@ export function briefFor(store: Store, task: Task, selfRoot?: string, isSelf?: b
  */
 export const SUITE_ONCE_BRIEF =
   'Run the full suite through the wrapper ONCE, alone, at the end — never start two suite runs at once; while ' +
-  'iterating use `node --test <one file>`. The wrapper saves the full output to a file and prints its path on its ' +
-  'last line: to see more of a run, read that file (or run the wrapper with `--saved`), do not run the suite again. ';
+  'iterating run one test file through it (`-- node --test <file>`). The wrapper saves the full output to a file and ' +
+  'prints its path on its last line: to see more of a run, read that file (or run the wrapper with `--saved`), do ' +
+  'not run the suite again. ';
 
 /**
  * What the headless worker may run, said up front. A worker that is not told
  * spends its turns discovering the allowlist one refusal at a time: on an
  * earlier crew run the diagnostics worker tried tsc, node, python3 and bash in
- * turn, was refused each time, and delivered nothing.
+ * turn, was refused each time, and delivered nothing. And a worker with no way
+ * to run a check makes one: two workers on a project with no test command wrote
+ * a package.json of their own to run chmod, shellcheck, rm -rf and the game
+ * engine through `npm run` (as an older brief told them to), and the review
+ * failed one of them for the stray manifest. `suiteCmd` is the command the
+ * wrapper runs when given none — the ticket's, else the one detected in the
+ * jail; null says plainly that there is none.
  */
-export function shellBrief(task: Pick<Task, 'runner' | 'testCmd'>): string {
+export function shellBrief(task: Pick<Task, 'runner' | 'testCmd'> & Partial<Pick<Task, 'playbook' | 'sensitivity'>>, suiteCmd: string | null = task.testCmd ?? null): string {
   if (task.runner !== 'claude-code') return '';
   const allowed = workerShellAllowlist(task).slice(1);
   if (!allowed.length) return '';
@@ -351,22 +359,32 @@ export function shellBrief(task: Pick<Task, 'runner' | 'testCmd'>): string {
   // Only the shell commands: the web tools a playbook does not grant are denied too, but they are not suite commands.
   const denied = workerShellDenylist(task).slice(1).filter((t) => t.startsWith('Bash(')).map(asCmd);
   const wrapper = testSlotCommand();
+  const hasSuite = Boolean(suiteCmd?.trim());
+  const noSuite = 'This ticket has no test command and none was detected in this project, so there is no suite to run; do not make one. ';
   // The full suite goes through the slot wrapper, in the foreground: 48 runs ended their turn with
   // `npm run verify` "still running in the background", and 26 of those failed review unconfirmed.
-  const suite = allowed.some((t) => asCmd(t) === wrapper)
-    ? `Run the FULL test suite only as \`${wrapper}\` (it waits for a shared test slot, runs this ticket's ` +
-      'test command and exits with its result; append `-- npm run <script>` for another suite script). Run it in the ' +
-      'FOREGROUND with the longest Bash timeout: never with run_in_background, and never end your turn while a test ' +
-      'run is still going. A single targeted test file may be run directly with `node --test <file>`. ' +
-      (denied.length ? `These are refused when run directly — use the wrapper: ${denied.join(', ')}. ` : '') +
-      SUITE_ONCE_BRIEF +
-      'Run the suite yourself before you finish and report its result. '
-    : 'Run the test command yourself, in the foreground, before you finish. ';
+  const suite = !allowed.some((t) => asCmd(t) === wrapper)
+    ? (hasSuite ? 'Run the test command yourself, in the foreground, before you finish. ' : noSuite)
+    : 'Everything that runs project code goes through the wrapper, which runs it the way the gate runs its tests. ' +
+      `A targeted command runs at once after \`--\`: \`${wrapper} -- node --test <file>\`, or \`-- npx tsc --noEmit\`, ` +
+      '`-- npm run <script>`. ' +
+      (hasSuite
+        ? `Run the FULL test suite only as \`${wrapper}\` (it waits for a shared test slot, runs this ticket's ` +
+          'test command and exits with its result). Run it in the ' +
+          'FOREGROUND with the longest Bash timeout: never with run_in_background, and never end your turn while a test ' +
+          'run is still going. ' +
+          (denied.length ? `After \`--\` these are full suites too and wait for a slot the same way: ${denied.join(', ')}. ` : '') +
+          SUITE_ONCE_BRIEF +
+          'Run the suite yourself before you finish and report its result. '
+        : noSuite);
   return (
-    '\n---\nSHELL: this session is headless and nobody can approve a command. These run without ' +
+    '\n---\nSHELL: this session is headless and nobody can approve a command. ' +
+    `Your tools are ${workerToolSet(task).join(', ')}; Monitor and TaskStop watch and stop a command you started ` +
+    'with run_in_background. These run without ' +
     `approval: ${cmds} (plus read-only inspection). Anything else — a bare interpreter, compiler or ` +
-    'script — is refused. To run another tool, add a script to package.json and run it with ' +
-    '`npm run <script>`; that script is part of your diff and is reviewed. ' + suite +
+    'script — is refused. Never add a manifest, script, wrapper or config the ticket did not ask for (a package.json, ' +
+    'Makefile, .npmrc, shell script or settings file) to run something this list refuses: list each check you could ' +
+    'not run in your final report as `(operator) <exact command>`, and the operator runs it at the gate. ' + suite +
     'Acceptance items only a person can check (live in a browser or app, visual, ' +
     'marked "(operator)") are run by the operator at the gate: build for them, but do not try to run or report them.'
   );
@@ -1477,11 +1495,13 @@ export class Scheduler {
       // brief it would otherwise re-buy in full.
       // What the run before this one recorded, for the repair notes' first line (repairOpening).
       const before = task.repairNotes ? previousRound(this.store, task.id, runId) : null;
+      // What the slot wrapper (testSlot.ts) runs in this jail when given no command: the ticket's, else the detected one.
+      const suiteCmd = task.testCmd?.trim() || detectTestCmd(jail.dir);
       const built = collectBriefCuts(() => !runner.takesBrief
         ? task.prompt
         : resumeSession
           ? repairBrief(task, before) + resumedSkillsBrief(this.store, task)
-          : briefFor(this.store, task, this.selfRoot, selfTask, before));
+          : briefFor(this.store, task, this.selfRoot, selfTask, before, suiteCmd));
       const brief = built.value;
       noteBrief(facts, brief, built.cuts);
       if (resumeSession) emit(`resuming claude session ${resumeSession} with the critique only`);

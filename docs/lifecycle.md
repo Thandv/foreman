@@ -174,6 +174,12 @@ A `claude-code` worker runs the full suite through the slot wrapper,
 `node <foreman>/src/verify/testSlot.ts [-- <cmd>]`, which takes one of the `FOREMAN_MAX_VERIFIES`
 slots from the daemon and runs the command while it holds it.
 
+- **A targeted command runs at once.** `-- node --test …`, `-- npx tsc …` and `-- npm run <script>`
+  (other than `npm run test` and `npm run verify`, which are full suites, as are `npm test` and
+  `npm t`) take no slot and no claim, save nothing and print their output as it comes, in the same
+  sandbox as the suite. They are the only way a worker runs a test file, the typecheck or a project
+  script: none of them is on its allowlist directly.
+
 - **One suite run per ticket at a time.** The worker session carries `FOREMAN_RUN_ID`; the wrapper
   sends it, and the daemon refuses a second request for the same run while the first is open. The
   second invocation runs nothing, takes no slot and exits **4** with

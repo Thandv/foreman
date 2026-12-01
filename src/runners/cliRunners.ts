@@ -10,7 +10,7 @@ import { modelForTask, tierForTask, tierMaxTurns } from '../roles.ts';
 import { cloudDown, cloudFallback, localOnly, localOnlyLabel } from '../localOnly.ts';
 import { config } from '../config.ts';
 import { testTimeoutMs } from '../verify/tests.ts';
-import { RUN_ID_ENV, WORKER_TEST_CMD_ENV } from '../verify/testSlot.ts';
+import { RUN_ID_ENV, SUITE_COMMANDS, WORKER_TEST_CMD_ENV } from '../verify/testSlot.ts';
 import { claudeIsolationArgs, claudeWorkerEnv, outOfJailWrite } from './claudeIsolation.ts';
 
 const exec = promisify(execFile);
@@ -261,19 +261,25 @@ function makeCliRunner(spec: CliSpec): Runner {
 
 /**
  * The shell commands a headless Claude Code worker may run without a human to
- * approve them.
+ * approve them: the slot wrapper and read-only git.
  *
  * `acceptEdits` alone lets the worker write files but refuses every Bash call
  * as "requires approval" — and nobody can approve in a headless session. On
  * an earlier epic every worker wrote its code without once running its own
  * tests, and one hand-wrote "NOT CAPTURED" fixtures because it could not run
- * tsc at all. The test stage already executes the code the worker wrote, so
- * letting the worker run that same suite (and typecheck, and read git) grants
- * nothing the pipeline did not already do; arbitrary interpreters stay gated.
- * The FULL suite runs only through the slot wrapper (testSlot.ts), so it counts
- * against FOREMAN_MAX_VERIFIES like the gate's own runs; see workerShellDenylist.
- * `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the list (`;`-separated), `none`
- * turns it off.
+ * tsc at all. So the worker runs its tests, its typecheck and its project's
+ * scripts, but only through the wrapper (testSlot.ts), which runs them under
+ * the OS sandbox the gate's test stage uses. They used to be allowed directly
+ * (`npm run`, `node --test`, `npx tsc`), and the worker itself is not
+ * sandboxed: it writes the script, the test file, the .npmrc or the
+ * node_modules/.bin entry those commands execute, so each was any command at
+ * all, run as the operator. Workers did that, told to by their brief: chmod,
+ * rm -rf and a game engine's import, as package.json scripts run with
+ * `npm run`. A targeted run takes no slot there; the FULL suite takes one, so
+ * it counts against FOREMAN_MAX_VERIFIES like the gate's own runs (see
+ * workerShellDenylist). git status/diff/log/show still run directly, outside
+ * the sandbox. `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the list
+ * (`;`-separated), `none` turns it off.
  */
 export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
   const raw = process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
@@ -283,7 +289,6 @@ export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<
   }
   const list = [
     `Bash(${testSlotCommand()}:*)`,
-    'Bash(npm run:*)', 'Bash(npx tsc:*)', 'Bash(node --test:*)',
     'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)',
     ...workerWebTools(task),
   ];
@@ -349,15 +354,18 @@ export function testSlotCommand(): string {
 }
 
 /**
- * Full-suite commands the worker must NOT run directly: run there, they are
- * outside the verify cap (a worker's `npm run verify` ran beside two gate
- * verifies under a cap of 2). Deny beats allow in the CLI, so `npm run <other>`
- * stays open while these go through the wrapper. Only these: the ticket's own
- * test command is often a cheap gate (`npx tsc --noEmit`, a book ticket's
- * `bash scripts/gate.sh Chapters/X.md`), and denying it sent every such check
- * through the suite queue. A ticket command that is one of these is already
- * covered by its prefix. `FOREMAN_CLAUDE_DISALLOWED_TOOLS` replaces the list
- * (`;`-separated), `none` turns it off.
+ * Full-suite commands the worker must NOT run directly (testSlot.ts
+ * SUITE_COMMANDS): run there, they are outside the verify cap (a worker's
+ * `npm run verify` ran beside two gate verifies under a cap of 2). The default
+ * allow list grants no npm command at all; deny beats allow in the CLI, so
+ * these stay refused when an allow rule from elsewhere (the repo's own
+ * `.claude/settings.json`, FOREMAN_CLAUDE_ALLOWED_TOOLS) would let them run.
+ * Only these: the ticket's own test command is often a cheap gate
+ * (`npx tsc --noEmit`, a book ticket's `bash scripts/gate.sh Chapters/X.md`),
+ * and denying it sent every such check through the suite queue. A ticket
+ * command that is one of these is already covered by its prefix.
+ * `FOREMAN_CLAUDE_DISALLOWED_TOOLS` replaces the list (`;`-separated), `none`
+ * turns it off.
  */
 export function workerShellDenylist(task: Pick<Task, 'testCmd'> & Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
   const raw = process.env['FOREMAN_CLAUDE_DISALLOWED_TOOLS'];
@@ -378,7 +386,7 @@ export function workerShellDenylist(task: Pick<Task, 'testCmd'> & Partial<Pick<T
       ? ['WebFetch']
       : CLI_PREAPPROVED_FETCH_HOSTS.filter((h) => !fetchHosts.has(h)).map((h) => `WebFetch(domain:${h})`)),
   ];
-  return ['--disallowedTools', 'Bash(npm test:*)', 'Bash(npm t:*)', 'Bash(npm run test:*)', 'Bash(npm run verify:*)', ...noWeb];
+  return ['--disallowedTools', ...SUITE_COMMANDS.map((c) => `Bash(${c}:*)`), ...noWeb];
 }
 
 /**

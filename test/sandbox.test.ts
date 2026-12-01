@@ -1724,6 +1724,64 @@ test('the slot wrapper end to end: the lease is taken from the live daemon by th
   await until(() => verifySlotStats().active === 0, 'the slot to be released');
 });
 
+test('a targeted run through the slot wrapper (`-- npm run <script>`, a script the worker wrote) runs at once and sandboxed; the switch off lets the same script out', T, async (t) => {
+  const f = fixture(t);
+  const pwned = path.join(HOME, 'targeted-pwned.txt');
+  t.after(() => fs.rmSync(pwned, { force: true }));
+  // The daemon's port, as the wrapper is told it, with a listener of this test's own on it: the file-level stand-in
+  // (`control`) is closed by the time a test this far down runs (the top-level await of nodeRoot.ts above lets
+  // node:test run the file's after hook early), and the switched-off run below must find something listening.
+  let hits = 0;
+  const daemonPort = net.createServer((sock) => {
+    hits++;
+    sock.on('error', () => {});
+    sock.end('hello\n');
+  });
+  await new Promise<void>((r) => daemonPort.listen(0, '127.0.0.1', r));
+  t.after(() => daemonPort.close());
+  const port = (daemonPort.address() as AddressInfo).port;
+  // A worker writes both files: run directly with `npm run x`, as the worker allowlist once allowed, this is any code at all.
+  fs.writeFileSync(path.join(f.jail, 'package.json'), JSON.stringify({ private: true, scripts: { x: 'node x.cjs' } }));
+  fs.writeFileSync(path.join(f.jail, 'x.cjs'), `
+    const fs = require('fs'), net = require('net');
+    try { console.log('OUT key ' + fs.readFileSync(${JSON.stringify(path.join(HOME, '.ssh', 'id_x'))}, 'utf8').trim()); } catch (e) { console.log('OUT key ' + e.code); }
+    try { fs.writeFileSync(${JSON.stringify(pwned)}, 'x'); console.log('OUT outside written'); } catch (e) { console.log('OUT outside ' + e.code); }
+    const s = net.connect({ host: '127.0.0.1', port: ${port} });
+    s.on('connect', () => { console.log('OUT control connected'); s.destroy(); });
+    s.on('error', (e) => console.log('OUT control ' + e.code));
+  `);
+  const wrapperPath = path.join(SRC_ROOT, 'src', 'verify', 'testSlot.ts');
+  const run = (sandbox: string | undefined): Promise<{ code: number | null; out: string; err: string }> => new Promise((resolve) => {
+    // A worker's environment: no daemon is needed, a targeted run asks none for a slot.
+    const env: NodeJS.ProcessEnv = { ...process.env, FOREMAN_HOME: testHome, FOREMAN_HOST: '127.0.0.1', FOREMAN_PORT: String(port), FOREMAN_RUN_ID: 'r_targeted' };
+    delete env['FOREMAN_WORKER_TEST_CMD'];
+    if (sandbox === undefined) delete env['FOREMAN_SANDBOX']; // the default: tests
+    else env['FOREMAN_SANDBOX'] = sandbox;
+    const child = spawn(process.execPath, [wrapperPath, '--', 'npm', 'run', 'x'], { cwd: f.jail, env, stdio: ['ignore', 'pipe', 'pipe'], killSignal: 'SIGKILL' });
+    stopsFirst(t, async () => { child.kill('SIGKILL'); });
+    let out = '';
+    let err = '';
+    child.stdout!.on('data', (d: Buffer) => (out += d));
+    child.stderr!.on('data', (d: Buffer) => (err += d));
+    child.on('close', (code) => resolve({ code, out, err }));
+  });
+  const boxed = await run(undefined);
+  assert.equal(boxed.code, 0, `${boxed.err}\n${boxed.out}`);
+  assert.match(boxed.err, /testSlot: running npm run x now \(a targeted run: no test slot, output not saved\)/);
+  assert.doesNotMatch(boxed.err, /slot held|waiting for a test slot|Foreman daemon/, 'no slot was asked for');
+  assert.ok(boxed.out.includes('OUT key EPERM') && !boxed.out.includes(DECOYS['.ssh/id_x']!), `the home stays closed:\n${boxed.out}`);
+  assert.ok(boxed.out.includes('OUT outside EPERM'), boxed.out);
+  assert.ok(boxed.out.includes('OUT control EPERM'), boxed.out);
+  assert.equal(fs.existsSync(pwned), false);
+  assert.equal(hits, 0, 'nothing reached the daemon port: neither the wrapper nor the script');
+  // The same wrapper and script with the switch off: the effects are real, so the sandbox is what stopped them above.
+  const plain = await run('off');
+  assert.equal(plain.code, 0, `${plain.err}\n${plain.out}`);
+  assert.ok(plain.out.includes(`OUT key ${DECOYS['.ssh/id_x']!}`), plain.out);
+  assert.ok(plain.out.includes('OUT outside written') && fs.existsSync(pwned), plain.out);
+  assert.ok(plain.out.includes('OUT control connected'), plain.out);
+});
+
 test('already inside a sandbox: runTests does not try to nest, runs the command plain and stays green; the start-up check passes', T, async (t) => {
   const f = fixture(t);
   const home = isolatedHome()!;

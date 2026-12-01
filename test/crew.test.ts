@@ -599,15 +599,21 @@ test('a headless worker may run its own tests and read git, and the allowlist ca
   assert.ok(i > args.indexOf('-p') + 1, 'after the prompt, never before it');
   const list: string[] = [];
   for (let j = i + 1; j < args.length && !args[j]!.startsWith('--'); j++) list.push(args[j]!);
-  assert.ok(list.includes('Bash(npm run:*)'));
   assert.ok(list.includes('Bash(git diff:*)'));
   assert.ok(list.includes(`Bash(${testSlotCommand()}:*)`), 'the full suite runs through the slot wrapper');
   assert.ok(!list.includes('Bash(python3 -m pytest -q:*)'), "the ticket's full suite is not granted directly");
   assert.ok(!list.includes('Bash(npm test:*)'), 'nor is npm test');
   assert.ok(!list.some((t) => /^Bash\((node|python3|bash|sh)(:|\))/.test(t)), 'bare interpreters stay gated');
+  // The worker writes what these execute (a package.json script, a test file, .npmrc, node_modules/.bin), so each one
+  // run directly was any command at all, unsandboxed: they run only through the wrapper now, which runs them sandboxed.
+  assert.deepEqual(
+    list.filter((t) => t.startsWith('Bash(')),
+    [`Bash(${testSlotCommand()}:*)`, 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)'],
+    'the wrapper and read-only git: nothing that runs project code directly',
+  );
   assert.ok(args[i + 1 + list.length]!.startsWith('--'), 'a flag follows the variadic list');
 
-  // Full suites are denied directly (deny beats allow), targeted node --test runs are not.
+  // Full suites are denied directly (deny beats allow), so an allow rule from elsewhere cannot run one unslotted.
   const d = args.indexOf('--disallowedTools');
   assert.ok(d > i, 'the denylist follows the allowlist');
   const denied: string[] = [];
@@ -635,11 +641,11 @@ test('a headless claude-code worker is told which commands it may run; other run
   delete process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
   const brief = shellBrief({ runner: 'claude-code', testCmd: 'npm run verify' });
   assert.match(brief, /SHELL: this session is headless/);
-  assert.match(brief, /npm run, npx tsc, node --test/);
-  assert.match(brief, /npm run <script>/);
+  assert.ok(brief.includes(`approval: ${testSlotCommand()}, git status, git diff, git log, git show (plus read-only inspection)`), brief);
+  assert.ok(brief.includes(`\`${testSlotCommand()} -- node --test <file>\`, or \`-- npx tsc --noEmit\`, \`-- npm run <script>\``), 'targeted runs, through the wrapper');
   assert.ok(brief.includes(`Run the FULL test suite only as \`${testSlotCommand()}\``), 'the wrapper, by its exact command');
   assert.match(brief, /FOREGROUND[^.]*never with run_in_background, and never end your turn while a test run is still going/);
-  assert.match(brief, /refused when run directly — use the wrapper: npm test, npm t, npm run test, npm run verify/);
+  assert.match(brief, /After `--` these are full suites too and wait for a slot the same way: npm test, npm t, npm run test, npm run verify/);
   assert.doesNotMatch(brief, /Bash\(/, 'commands, not permission-rule syntax');
   assert.equal(shellBrief({ runner: 'api', testCmd: null }), '');
   process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'] = 'none';

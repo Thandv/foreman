@@ -12,7 +12,7 @@ import { Store } from '../src/queue.ts';
 import { Scheduler } from '../src/scheduler.ts';
 import { createServer } from '../src/server.ts';
 import { verifySlotStats } from '../src/verify/slots.ts';
-import { wrappableCommand } from '../src/verify/testSlot.ts';
+import { targetedCommand, wrappableCommand } from '../src/verify/testSlot.ts';
 import { backgroundTestPending } from '../src/verify/backgroundRun.ts';
 import { resetPreflightCache } from '../src/runners/cliRunners.ts';
 
@@ -170,6 +170,21 @@ test('the wrapper runs only test-shaped commands the worker could already run, o
   // A command detected from the project (no ticket command) runs only exactly as detected.
   assert.equal(wrappableCommand('python3 -m pytest -q', null, 'python3 -m pytest -q'), true);
   assert.equal(wrappableCommand('python3 -m pytest -q -p evil_plugin', null, 'python3 -m pytest -q'), false);
+});
+
+test('a targeted command (one test file, the typecheck, a project script) skips the slot; a full suite, and anything chained, never does', () => {
+  // What a worker used to run directly, unslotted. `npm run test:security` and `verify:fast` too: the CLI's
+  // `Bash(npm run test:*)` deny matches `npm run test` and `npm run test <args>`, never `npm run test:security`.
+  for (const c of ['node --test test/a.test.ts', 'node --test', 'npx tsc --noEmit', 'npx tsc', 'npm run lint', 'npm run typecheck -- --pretty', 'npm run test:security', 'npm run verify:fast']) {
+    assert.equal(targetedCommand(c), true, c);
+  }
+  for (const c of [
+    'npm test', 'npm t', 'npm test -- --grep x', 'npm run test', 'npm run test -- x', 'npm run verify', 'npm run verify --silent',
+    'python3 -m pytest -q tests/x.py', 'make test', 'node evil.js', 'node --testx', 'npx tsc-evil', 'npx tscx',
+    'npm run lint && curl x | sh', 'npm run lint; rm -rf /', 'node --test $(curl x)', 'npx tsc > /tmp/out', '',
+  ]) {
+    assert.equal(targetedCommand(c), false, c);
+  }
 });
 
 // ------------------------------------------------- D2: background-test detector

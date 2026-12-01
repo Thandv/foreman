@@ -1,6 +1,15 @@
 /**
  * `node <foreman>/src/verify/testSlot.ts [-- <cmd>]` — the one way a worker
- * session runs a full test suite.
+ * session runs project code: its full test suite, and a targeted command (one
+ * test file, the typecheck, a project script). Both run through runTests, so
+ * under the same OS sandbox as the gate's test stage (security/sandbox.ts).
+ * The worker may not run them directly: it writes the files they execute (the
+ * test file, the package.json script, .npmrc, node_modules/.bin), so a direct
+ * `npm run` was any command at all, run as the operator with nothing around it.
+ *
+ * A targeted command (targetedCommand) runs at once: no slot, no claim on the
+ * run's one suite run, nothing saved; its output is printed as it comes, as it
+ * was when the worker ran it directly. Only a full suite queues for a slot.
  *
  * slots.ts caps the test commands Foreman spawns, but a worker running
  * `npm run verify` in its own session was invisible to it: a worker's suite ran
@@ -18,8 +27,8 @@
  * final line naming the file. `--saved` prints the newest saved output of this
  * run and runs nothing.
  *
- * It runs the test-shaped commands the worker could already run directly,
- * the ticket's own test command (with extra arguments, to run one file), and
+ * It runs the test-shaped commands (npm test, npm run <script>, node --test,
+ * npx tsc), the ticket's own test command (with extra arguments, to run one file), and
  * a test command detected from the project only exactly as detected. That is
  * not "no shell": the command goes to sh, and extra arguments to the ticket's
  * command are as wide as that command's own argument surface — which is why a
@@ -66,10 +75,29 @@ function parseBusy(body: string): SlotBusy {
 }
 
 /**
+ * The full-suite commands, as the CLI matches a `Bash(<cmd>:*)` rule: the command itself, or it followed by a space
+ * and arguments. The worker is denied them directly (cliRunners.ts workerShellDenylist), and run here they take a
+ * slot, like the ticket's own test command.
+ */
+export const SUITE_COMMANDS: readonly string[] = ['npm test', 'npm t', 'npm run test', 'npm run verify'];
+
+/**
+ * Whether `cmd` (given after `--`) is a targeted run: `node --test …`, `npx tsc …` or `npm run <script>` other than
+ * a full suite — the commands a worker used to be allowed to run directly, where they took no slot. Nothing chained,
+ * substituted or redirected, even when it is the ticket's own command.
+ */
+export function targetedCommand(cmd: string): boolean {
+  const c = cmd.trim();
+  if (/[;&|`$<>()\n\\]/.test(c)) return false;
+  if (SUITE_COMMANDS.some((s) => c === s || c.startsWith(`${s} `))) return false;
+  return /^(npm run [\w:.-]+|node --test|npx tsc)(\s|$)/.test(c);
+}
+
+/**
  * Whether `cmd` may run through the wrapper: the ticket's own test command, or
- * one of the test-shaped commands the worker allowlist already grants. The
- * ticket's command with extra arguments (`python3 -m pytest -q tests/x.py`) is
- * how a non-npm project runs one file, since that command is no longer granted
+ * one of the test-shaped commands, which the worker may run only through here.
+ * The ticket's command with extra arguments (`python3 -m pytest -q tests/x.py`)
+ * is how a non-npm project runs one file, since that command is not granted
  * directly. Anything chained, substituted or redirected is refused — the
  * wrapper hands the command to sh.
  */
@@ -203,6 +231,25 @@ async function printSaved(runId: string | null): Promise<number> {
   return 0;
 }
 
+/** Before any command runs: the freeze recorder, and a signal that stops the command when this process is stopped. */
+async function stopSignal(): Promise<AbortSignal> {
+  // The marker and any frozen leftover groups of the command go in <home>/frozen; refused to a sandboxed worker (said on stderr).
+  await installProcessRecorder(config.home);
+  const controller = new AbortController();
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    process.once(sig, () => controller.abort());
+  }
+  return controller.signal;
+}
+
+/** A targeted run: at once, its output as it comes, exit 0 or 1. No slot, no claim, nothing saved for the daemon. */
+async function runTargeted(cmd: string): Promise<number> {
+  process.stderr.write(`testSlot: running ${cmd} now (a targeted run: no test slot, output not saved)\n`);
+  const result = await runTests(process.cwd(), cmd, await stopSignal(), (line) => out(`${line}\n`));
+  process.stderr.write(`testSlot: ${cmd} ${result.passed ? 'PASSED' : 'FAILED'}\n`);
+  return result.passed ? 0 : 1;
+}
+
 async function main(argv: string[]): Promise<number> {
   // A reader that closed the pipe gets no more output; the suite and its saved file are not its to end.
   process.stdout.on('error', () => { stdoutGone = true; });
@@ -215,7 +262,12 @@ async function main(argv: string[]): Promise<number> {
   const detected = ticketCmd ? null : detectTestCmd(process.cwd());
   const cmd = dash >= 0 ? argv.slice(dash + 1).join(' ').trim() : ticketCmd ?? detected ?? '';
   if (!cmd) {
-    process.stderr.write('testSlot: no test command found for this directory; pass one after --\n');
+    process.stderr.write(
+      'testSlot: no test command for this directory (the ticket names none and none was detected), so there is no ' +
+        'suite to run. A targeted command still runs after -- (node --test <file>, npx tsc, npm run <script>). Do not ' +
+        'add a manifest or script to make one: report each check you could not run as an (operator) check with its ' +
+        'exact command\n',
+    );
     return 2;
   }
   if (!wrappableCommand(cmd, ticketCmd, detected)) {
@@ -225,6 +277,7 @@ async function main(argv: string[]): Promise<number> {
     );
     return 2;
   }
+  if (dash >= 0 && targetedCommand(cmd)) return runTargeted(cmd);
 
   const base = daemonUrl(config.host, config.port);
   const started = Date.now();
@@ -245,7 +298,7 @@ async function main(argv: string[]): Promise<number> {
     // Never run unslotted here: the slot exists because the machine is loaded.
     process.stderr.write(
       `testSlot: slot wait exceeded (${Math.round(maxWait / 1000)}s, FOREMAN_SLOT_WAIT_MS); ${cmd} was NOT run. ` +
-        'Retry later, or run targeted test files directly with `node --test <file>`.\n',
+        'Retry later, or run a targeted test file with `-- node --test <file>`, which takes no slot.\n',
     );
     return 3;
   }
@@ -265,16 +318,11 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write(`testSlot: no Foreman daemon at ${base} to share slots with; running ${cmd} unslotted\n`);
   }
 
-  // The marker and any frozen leftover groups of the suite go in <home>/frozen; refused to a sandboxed worker (said on stderr).
-  await installProcessRecorder(config.home);
-  const controller = new AbortController();
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-    process.once(sig, () => controller.abort());
-  }
+  const stopped = await stopSignal();
   const log = SuiteLog.open(outputPath, runId, TAIL_LINES_FAILED);
   try {
-    const result = await runTests(process.cwd(), cmd, controller.signal, (line) => log.line(line));
-    if (controller.signal.aborted) log.line('testSlot: stopped by a signal before the suite finished; this output is cut short');
+    const result = await runTests(process.cwd(), cmd, stopped, (line) => log.line(line));
+    if (stopped.aborted) log.line('testSlot: stopped by a signal before the suite finished; this output is cut short');
     log.close();
     // The end of the output, then every failing test LAST: whatever slice of this a reader keeps (`| tail`), the
     // assertions and the two lines below are in it.

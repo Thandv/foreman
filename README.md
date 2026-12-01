@@ -87,8 +87,9 @@ against the lane's size (`FOREMAN_MAX_VERIFYING`, default twice `FOREMAN_MAX_WOR
 In brief; the full text is [docs/security.md](docs/security.md) and [SECURITY.md](SECURITY.md).
 
 - **Sandbox.** `FOREMAN_SANDBOX` is `off`, `tests` or `all`; unset means `tests` (`sandboxMode()` in `src/security/sandbox.ts`).
-  It runs test commands, playbook checks, `shell` tasks, the `api` runner's shell and tool calls and the post-merge
-  check under macOS `sandbox-exec`: they write only their jail and a private temp/home, read nothing a person owns, and
+  It runs test commands, playbook checks, `shell` tasks, the `api` runner's shell and tool calls, the post-merge
+  check and every test, typecheck or project script a claude-code worker runs (all through the slot wrapper) under
+  macOS `sandbox-exec`: they write only their jail and a private temp/home, read nothing a person owns, and
   cannot open the control port. `FOREMAN_SANDBOX_ALLOW=fsevents` lets file watching work inside it (off by default);
   see [The sandbox](docs/security.md#the-sandbox-foreman_sandbox).
 - **`all` behaves as `tests`.** It is accepted, but the claude-code worker is not sandboxed yet
