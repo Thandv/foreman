@@ -277,7 +277,10 @@ The `claude-code` worker — the CLI, its Bash tool, its git, hooks — runs und
 - **Sign-in.** A token file you make: `FOREMAN_CLAUDE_TOKEN_FILE`, default `~/.config/foreman/claude-worker-token`.
   It must be your own regular file (no symlink), mode 0600, holding the token on one line, somewhere sandboxed
   commands cannot read. Foreman reads it at every start of a worker and sets `CLAUDE_CODE_OAUTH_TOKEN` for that
-  process only; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are not passed on. The keychain is never opened. The
+  process only. Not passed on: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, the
+  provider switches (`CLAUDE_CODE_USE_*`, `ANTHROPIC_BEDROCK_*`, `ANTHROPIC_VERTEX_*`, `ANTHROPIC_FOUNDRY_*`) and the cloud
+  credentials (`AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `CLOUD_ML_REGION`, `CLOUDSDK_CONFIG`). The token is a single line of
+  `A-Za-z0-9._~+/=-`. The keychain is never opened. The
   token is not in any argument, and is cut out of every line the worker prints before it is logged or stored.
 - **Fails closed.** No usable token file, no working `sandbox-exec`, a daemon that is itself inside a sandbox, no slot
   socket: the worker is not started and the run says why. `foreman doctor` and the `serve` banner say so too.
@@ -300,10 +303,11 @@ The `claude-code` worker — the CLI, its Bash tool, its git, hooks — runs und
 - **Code a worker runs can read its token** (its own environment) **and send it, or anything in the jail, to any host on
   port 443**, or out through DNS. SBPL cannot name a host. Use a token made for this alone, and revoke it if in doubt.
   A worker can also write its token, plain or encoded, into its work: what is cut is only the literal text it prints.
-- **A process's initial environment is readable by other processes of the same user**, sandboxed or not (observed on
-  macOS 27.2; no profile rule tried closed it): another worker's code or a test command running at the same time can
-  read the token from the CLI's process, and the daemon's initial environment too. Those commands have no network of
-  their own (a worker has), but can leave what they read in their jail. Start the daemon with no secret in its environment.
+- **Any sandboxed process can read the starting environment of ANY process of the same user** — not only the daemon's
+  or another worker's, but every program you run with a secret in its environment (observed on macOS 27.2; no profile
+  rule tried closed it). A worker's code, or a test command running at the same time, can read the token from the CLI's
+  process this way and leave it in its jail; a worker also has the network. Start the daemon, and anything else you
+  run, with no secret in its environment.
 - Reading the real repository's whole `.git` in a worktree jail (all history, every branch, its config).
 - Asking launchd to unload one of your jobs (as for the test sandbox, above).
 - Loopback services through its tests: a suite runs under the test sandbox, whose loopback rules are unchanged.

@@ -212,7 +212,7 @@ test('control: in `tests` mode the worker is as before — unsandboxed, the daem
   const f = await fixture(t, 'plain');
   fakeCli(t, `attempt('rSecret', () => fs.readFileSync(${j(path.join(HOME, 'secret.txt'))}, 'utf8')); await dial('loopback', { host: '127.0.0.1', port: ${port(otherServer)} });`);
   for (const mode of ['tests', 'off']) {
-    env(t, { FOREMAN_SANDBOX: mode, ANTHROPIC_API_KEY: 'daemon-key', CLAUDE_CODE_OAUTH_TOKEN: 'daemon-oauth' });
+    env(t, { FOREMAN_SANDBOX: mode, ANTHROPIC_API_KEY: 'daemon-key', CLAUDE_CODE_OAUTH_TOKEN: 'daemon-oauth', ANTHROPIC_BASE_URL: 'https://daemon.invalid' });
     const { result } = await runWorker(t, f.jail);
     assert.equal(result.ok, true, result.summary);
     const r = outJson(f.jail);
@@ -220,9 +220,39 @@ test('control: in `tests` mode the worker is as before — unsandboxed, the daem
     assert.equal(r['loopback'], 'OK');
     assert.equal(r['env']['CLAUDE_CODE_OAUTH_TOKEN'], 'daemon-oauth');
     assert.equal(r['env']['ANTHROPIC_API_KEY'], 'daemon-key');
+    assert.equal(r['env']['ANTHROPIC_BASE_URL'], 'https://daemon.invalid');
     assert.equal(r['env']['FOREMAN_SLOT_SOCK'], undefined);
     assert.equal(path.basename(path.dirname(r['env']['CLAUDE_CONFIG_DIR'])), 'tasks');
   }
+});
+
+test('`all`: the daemon\'s provider switches, cloud credentials, base URL and custom headers do not reach the worker', T, async (t) => {
+  putToken(t);
+  const f = await fixture(t, 'provider');
+  fakeCli(t, `R.keep = process.env.FOREMAN_PROBE_KEEP;`);
+  env(t, {
+    FOREMAN_SANDBOX: 'all', FOREMAN_PROBE_KEEP: 'kept',
+    CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_BEDROCK_BASE_URL: 'https://b.invalid',
+    AWS_SECRET_ACCESS_KEY: 'made-up-aws', GOOGLE_APPLICATION_CREDENTIALS: '/made/up', CLOUD_ML_REGION: 'x',
+    ANTHROPIC_CUSTOM_HEADERS: 'X-Made: up', ANTHROPIC_BASE_URL: 'https://daemon.invalid',
+  });
+  const { result } = await runWorker(t, f.jail);
+  assert.equal(result.ok, true, result.summary);
+  const r = outJson(f.jail);
+  const left = Object.keys(r['env']).filter((k) => /^(CLAUDE_CODE_USE_|AWS_|GOOGLE_|CLOUD_ML_|ANTHROPIC_(BASE_URL|CUSTOM_HEADERS|BEDROCK_))/.test(k));
+  assert.deepEqual(left, []);
+  assert.equal(r['env']['CLAUDE_CODE_OAUTH_TOKEN'], TOKEN, 'control: its own sign-in is there');
+});
+
+test('token file: only token characters are accepted — a quote or a backslash is refused, and the token is not printed', T, async (t) => {
+  env(t, { FOREMAN_SANDBOX: 'all' });
+  t.after(() => fs.rmSync(TOKEN_FILE, { force: true }));
+  for (const bad of [`${TOKEN}'x`, `${TOKEN}"x`, `${TOKEN}\\x`, `${TOKEN}$x`]) {
+    fs.writeFileSync(TOKEN_FILE, bad, { mode: 0o600 });
+    await assert.rejects(sbx.readWorkerToken(), (e: Error) => /one token on one line/.test(e.message) && !e.message.includes(TOKEN));
+  }
+  fs.writeFileSync(TOKEN_FILE, 'Ab0._~+/=-Ab0._~+/=-', { mode: 0o600 });
+  assert.equal(await sbx.readWorkerToken(), 'Ab0._~+/=-Ab0._~+/=-');
 });
 
 // ------------------------------------------------------------------------------------------------- fail closed
@@ -498,6 +528,7 @@ test('Foreman\'s own git on a jail with repositories the worker renamed in runs 
   fs.appendFileSync(path.join(f.repo, '.git', 'config'), cfg);
   const main = path.join(REAL_TMP, 'foreman-main-0-x');
   git(f.repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'worktree', 'add', '-q', '--detach', main);
+  assert.equal(fs.existsSync(fired), false, 'the loop ran no planted program');
   fs.rmSync(fired, { force: true });
   assert.deepEqual((await pruneMainWorktrees(f.repo)).map((p) => path.basename(p)), ['foreman-main-0-x']);
   assert.equal(fs.existsSync(fired) ? fs.readFileSync(fired, 'utf8') : '', '');

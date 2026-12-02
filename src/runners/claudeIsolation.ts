@@ -155,7 +155,7 @@ const WORKER_ENV_NAMES = new Set([
 const WORKER_ENV_PREFIXES = ['CLAUDE_', 'ANTHROPIC_', 'LC_'];
 
 /** The cloud credentials the CLI signs in with when it is pointed at Bedrock or Vertex — only then. */
-const CLOUD_AUTH: { flag: string; prefixes: string[]; names: string[] }[] = [
+export const CLOUD_AUTH: { flag: string; prefixes: string[]; names: string[] }[] = [
   { flag: 'CLAUDE_CODE_USE_BEDROCK', prefixes: ['AWS_'], names: [] },
   { flag: 'CLAUDE_CODE_USE_VERTEX', prefixes: ['GOOGLE_', 'GCLOUD_'], names: ['CLOUD_ML_REGION', 'CLOUDSDK_CONFIG'] },
 ];

@@ -497,7 +497,7 @@ export async function readWorkerToken(): Promise<string> {
     if (!PROFILE_CLOSED.some(([c]) => inside(at, c)) && !inside(at, short(await real(config.home)))) throw bad('is where sandboxed commands can read it; keep it under your home');
     const token = (await fh.readFile('utf8')).trim();
     if (!token) throw bad('is empty');
-    if (!/^[\x21-\x7e]{8,}$/.test(token)) throw bad('does not hold one token on one line');
+    if (!/^[A-Za-z0-9._~+/=-]{8,}$/.test(token)) throw bad('does not hold one token on one line');
     return token;
   } finally {
     await fh.close();

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { CLOUD_AUTH } from './claudeIsolation.ts';
 import { readWorkerToken, sandboxAvailable, SandboxError, wrapChecked, worktreeGitDir } from '../security/sandbox.ts';
 import { startSlotServer, type SlotRun } from '../verify/slotServer.ts';
 import { SLOT_SOCK_ENV } from '../verify/testSlot.ts';
@@ -16,7 +17,11 @@ import { privateHome, removeScratch } from '../verify/tests.ts';
 
 const TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
 /** Other ways the CLI signs in: the daemon's own, not a sandboxed worker's. */
-const OTHER_SIGN_INS = [TOKEN_ENV, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+const OTHER_SIGN_INS = [TOKEN_ENV, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
+/** …and the provider switches (Bedrock, Vertex, Foundry, their endpoints) with the cloud credentials that go with them. */
+const PROVIDER_ENV = /^(CLAUDE_CODE_USE_|ANTHROPIC_(BEDROCK|VERTEX|FOUNDRY)_)/;
+const dropped = (name: string): boolean =>
+  OTHER_SIGN_INS.includes(name) || PROVIDER_ENV.test(name) || CLOUD_AUTH.some((c) => c.names.includes(name) || c.prefixes.some((p) => name.startsWith(p)));
 
 async function requireSandbox(): Promise<void> {
   const answer = await sandboxAvailable();
@@ -25,8 +30,8 @@ async function requireSandbox(): Promise<void> {
 }
 
 function workerBaseEnv(env: NodeJS.ProcessEnv, home: ReturnType<typeof privateHome>): NodeJS.ProcessEnv {
-  const out = { ...env, ...home.env, CLAUDE_CODE_TMPDIR: fs.realpathSync(home.tmp) };
-  for (const name of OTHER_SIGN_INS) delete (out as NodeJS.ProcessEnv)[name];
+  const out: NodeJS.ProcessEnv = { ...env, ...home.env, CLAUDE_CODE_TMPDIR: fs.realpathSync(home.tmp) };
+  for (const name of Object.keys(out)) if (dropped(name)) delete out[name];
   return out;
 }
 
