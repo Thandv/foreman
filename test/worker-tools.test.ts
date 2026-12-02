@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { clearPlaybookCache } from '../src/playbooks.ts';
 import { claudeCodeSpec, workerShellAllowlist } from '../src/runners/cliRunners.ts';
+import { shellBrief } from '../src/scheduler.ts';
 import { probeTask } from '../src/types.ts';
 
 function toolsArg(args: string[]): string | undefined {
@@ -48,6 +49,22 @@ test('an S2 worker is never offered a web tool, even under a web playbook', () =
   withRepoPlaybooks(() => {
     const args = claudeCodeSpec.buildArgs('do it', [], probeTask({ role: 'assistant', playbook: 'research', sensitivity: 'S2' }));
     assert.equal(toolsArg(args), CODING);
+  });
+});
+
+test('the shell brief names exactly the tools --tools offers, and what Monitor and TaskStop are for', () => {
+  withRepoPlaybooks(() => {
+    const tasks = [
+      probeTask({ runner: 'claude-code', role: 'dev', playbook: 'software', sensitivity: 'S1', testCmd: 'npm test' }),
+      probeTask({ runner: 'claude-code', role: 'assistant', playbook: 'research', sensitivity: 'S1' }),
+      probeTask({ runner: 'claude-code', role: 'assistant', playbook: 'research', sensitivity: 'S2' }),
+    ];
+    for (const task of tasks) {
+      const brief = shellBrief(task);
+      const named = /Your tools are ([^;]+);/.exec(brief)?.[1];
+      assert.equal(named?.split(', ').join(','), toolsArg(claudeCodeSpec.buildArgs('do it', [], task)), `${task.playbook} ${task.sensitivity}`);
+      assert.match(brief, /Monitor and TaskStop watch and stop a command you started with run_in_background \(a long targeted run, never the full suite\)\./);
+    }
   });
 });
 
