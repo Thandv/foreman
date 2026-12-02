@@ -92,8 +92,10 @@ In brief; the full text is [docs/security.md](docs/security.md) and [SECURITY.md
   macOS `sandbox-exec`: they write only their jail and a private temp/home, read nothing a person owns, and
   cannot open the control port. `FOREMAN_SANDBOX_ALLOW=fsevents` lets file watching work inside it (off by default);
   see [The sandbox](docs/security.md#the-sandbox-foreman_sandbox).
-- **`all` behaves as `tests`.** It is accepted, but the claude-code worker is not sandboxed yet
-  (header comment of `src/security/sandbox.ts`). A claude-code worker runs as you, with your files and the daemon's API in reach.
+- **The worker.** With `all` the claude-code worker runs sandboxed too, signed in by a token file you make
+  (`FOREMAN_CLAUDE_TOKEN_FILE`); without a usable file no worker starts. Its code can still read that token and reach any host
+  on port 443: [The worker sandbox](docs/security.md#the-worker-sandbox-foreman_sandboxall). With `tests` (the default) a
+  claude-code worker runs as you, with your files and the daemon's API in reach; a codex-cli worker does in every mode.
 - **Linux.** There is no sandbox: `sandboxAvailable()` answers that it needs macOS `sandbox-exec`
   (`src/security/sandbox.ts`), and with the sandbox on the command is not run (`sandboxState()`) and `foreman serve`
   refuses to start. Set `FOREMAN_SANDBOX=off` to run without any sandbox.
@@ -138,15 +140,15 @@ section as evidence; `test/readme-limitations-copy.test.ts` keeps the two equal.
   fresh snapshot matches a member's pid and start time. A process that called `setsid` and lost its
   parent before any of the reaper's samples (every 3 s by default, while the command runs) saw it is
   tied to nothing and escapes. Claude Code's Bash tool starts every command in its own session, so
-  for the `claude-code` worker, which is not sandboxed, only those samples tie its Bash commands'
+  for the `claude-code` worker, which is not sandboxed unless `FOREMAN_SANDBOX=all`, only those samples tie its Bash commands'
   leftovers to the run.
 - The sandbox exists only on macOS. On Linux the default `FOREMAN_SANDBOX=tests` makes `foreman serve`
   refuse to start (its start-up self-test fails); set `FOREMAN_SANDBOX=off` and test commands run
-  unconfined. `FOREMAN_SANDBOX=all` is accepted but behaves as `tests`.
+  unconfined. With `FOREMAN_SANDBOX=all` no `claude-code` worker starts there.
 - The approve and `landed` endpoints take no proof of who is calling, and the routes record the caller as `human`.
   The `x-foreman-run` header on `POST /api/verify-slot` is not authenticated: anything that can
   reach the port may send any run id. The API binds loopback only unless `FOREMAN_ALLOW_REMOTE=1`.
-- Until workers are sandboxed, a worker can write the real repo's `.git/config`, `hooks/`, `info/` or a
+- Unless workers are sandboxed (`FOREMAN_SANDBOX=all`), a worker can write the real repo's `.git/config`, `hooks/`, `info/` or a
   `refs/replace`/`refs/notes` ref by path. Foreman only detects that (a baseline taken at jail creation, compared
   at collection and at landing; docs/security.md) and holds or refuses for a person; it restores nothing. The
   baseline is a file the unsandboxed worker could rewrite too, as could the worker-suite line's mtimes.

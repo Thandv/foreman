@@ -1525,6 +1525,7 @@ export class Scheduler {
         log: runnerLog,
         progress: throttledProgress,
         usage: (u) => this.store.addUsage(runId, task.id, u),
+        slotQueued: (queued) => this.slotQueued(runId, queued),
         enqueue: (spec) => {
           const child = this.store.addTask({ ...spec, parentId: task.id });
           emit(`queued follow-up task ${child.id}: ${child.title}`);

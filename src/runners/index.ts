@@ -34,6 +34,8 @@ export interface RunnerContext {
    * goes through admission, the gate and every other rail like any other.
    */
   enqueue(task: NewTask): Task;
+  /** The worker's own suite run started (true) or stopped (false) waiting for a test slot: not the run's own time. */
+  slotQueued?(queued: boolean): void;
   /**
    * A previous run's CLI session this attempt should continue instead of
    * starting cold. Set only by the scheduler, only for a repair round, and only

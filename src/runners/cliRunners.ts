@@ -11,6 +11,8 @@ import { cloudDown, cloudFallback, localOnly, localOnlyLabel } from '../localOnl
 import { config } from '../config.ts';
 import { testTimeoutMs } from '../verify/tests.ts';
 import { RUN_ID_ENV, SUITE_COMMANDS, WORKER_TEST_CMD_ENV } from '../verify/testSlot.ts';
+import { SandboxError, sandboxMode } from '../security/sandbox.ts';
+import { sandboxedPreflight, sandboxedWorker, type SandboxedWorker } from './workerSandbox.ts';
 import { claudeIsolationArgs, claudeWorkerEnv, outOfJailWrite } from './claudeIsolation.ts';
 
 const exec = promisify(execFile);
@@ -176,6 +178,8 @@ export function boundSummary(text: string): string {
 
 function makeCliRunner(spec: CliSpec): Runner {
   const bin = (): string => process.env[spec.binEnv] ?? spec.defaultBin;
+  // Only the claude-code worker has a sandbox profile. Read on each call; an unknown switch value throws.
+  const sandboxed = (): boolean => spec.id === 'claude-code' && sandboxMode() === 'all';
   return {
     id: spec.id,
     takesBrief: true,
@@ -195,6 +199,17 @@ function makeCliRunner(spec: CliSpec): Runner {
         return `the Claude CLI is unreachable (${cloudDown()}); claude-code tickets wait in the queue until it is back`;
       }
       const binPath = bin();
+      try {
+        if (sandboxed()) {
+          // Every time, unlike the memo below: the token file is the owner's to add and remove.
+          await sandboxedPreflight(binPath, spec.env?.(task) ?? {});
+          return null;
+        }
+      } catch (e) {
+        swallowed('cli', 'preflight', e);
+        if (e instanceof SandboxError) return e.message;
+        return `${spec.id} CLI not runnable as '${binPath}' inside the worker sandbox — install it where the sandbox can read it, or name its tree in FOREMAN_SANDBOX_RO`;
+      }
       const provenAt = preflightOk.get(binPath);
       if (provenAt !== undefined && Date.now() - provenAt < PREFLIGHT_TTL_MS) return null;
       try {
@@ -222,17 +237,30 @@ function makeCliRunner(spec: CliSpec): Runner {
 
       const args = spec.buildArgs(ctx.task.prompt, extra, ctx.task, opts);
       const startedAt = Date.now();
-      const code = await spawnStreaming(bin(), args, {
-        cwd: ctx.dir,
-        signal: AbortSignal.any([ctx.signal, tripwire.signal]),
-        env: { ...spec.env?.(ctx.task), ...workerEnv(ctx.task, ctx.runId) },
-        replaceEnv: spec.env !== undefined,
-        onSpawn: (pid) => ctx.child(pid),
-        onLine: (line, stream) => {
-          handleCliLine(spec, ctx, state, line, stream);
-          if (state.jailBreach !== null && !tripwire.signal.aborted) tripwire.abort();
-        },
-      });
+      const signal = AbortSignal.any([ctx.signal, tripwire.signal]);
+      const env = { ...spec.env?.(ctx.task), ...workerEnv(ctx.task, ctx.runId) };
+      // FOREMAN_SANDBOX=all: sandboxed or not at all. The slot commands it left running end with it (close).
+      let box: SandboxedWorker | null = null;
+      if (sandboxed()) {
+        const testCmd = ctx.task.testCmd?.trim() || null;
+        box = await sandboxedWorker(bin(), args, env, { runId: ctx.runId, jail: ctx.dir, testCmd, signal, queued: ctx.slotQueued });
+      }
+      let code: number;
+      try {
+        code = await spawnStreaming(box?.cmd ?? bin(), box?.args ?? args, {
+          cwd: ctx.dir,
+          signal,
+          env: box?.env ?? env,
+          replaceEnv: spec.env !== undefined,
+          onSpawn: (pid) => ctx.child(pid),
+          onLine: (line, stream) => {
+            handleCliLine(spec, ctx, state, box ? box.redact(line) : line, stream);
+            if (state.jailBreach !== null && !tripwire.signal.aborted) tripwire.abort();
+          },
+        });
+      } finally {
+        await box?.close();
+      }
 
       ctx.child(null);
       ctx.progress(1);

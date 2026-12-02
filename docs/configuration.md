@@ -8,7 +8,7 @@ value and keep the default. A reader written as `value ?? default` uses an empty
 stays empty (for example `FOREMAN_TOOLS_DIR`, `FOREMAN_OLLAMA_URL`), an empty number reads as 0, and a value that is
 not a number reads as NaN (for example `FOREMAN_HIGH_PRIORITY`, `FOREMAN_TOOL_QUARANTINE_AFTER`,
 `FOREMAN_TOOL_TIMEOUT_MS`, `FOREMAN_PREWARM_TIMEOUT_MS`, `FOREMAN_FAST_VERIFY_MAX_LINES`, `FOREMAN_IMPROVE_PRIORITY`,
-`FOREMAN_IMPROVE_BUDGET_USD`, `FOREMAN_MODEL_TIMEOUT_MS`, `FOREMAN_API_MAX_TURNS`). `FOREMAN_RUN_ID` and
+`FOREMAN_IMPROVE_BUDGET_USD`, `FOREMAN_MODEL_TIMEOUT_MS`, `FOREMAN_API_MAX_TURNS`). `FOREMAN_RUN_ID`, `FOREMAN_SLOT_SOCK` and
 `FOREMAN_WORKER_TEST_CMD` are set by Foreman for a worker's session, never by you, and a few more are read only by
 tests; none of those is in the table. Two families are read under names built at run time, so they are not rows:
 `FOREMAN_MODEL_<ALIAS>` pins the model behind a gateway alias (`src/models.ts`), and `FOREMAN_PERSONA_URL_<ID>`
@@ -85,6 +85,7 @@ overrides a persona's server URL (default `http://127.0.0.1:<port>/v1`, `src/ali
 | `FOREMAN_CLAUDE_ARGS` | unset | Extra arguments for the Claude CLI, split on whitespace; placed last, so they override Foreman's own flags, except `--tools`: the CLI merges repeated `--tools` flags, so a `--tools` here adds to the worker's set (`Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop`, plus web tools a playbook grants) and cannot narrow it | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_PERMISSION_MODE` | `acceptEdits` | `--permission-mode` passed to the Claude CLI | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_CONFIG_DIR` | `$FOREMAN_HOME/claude-config` | Folder all worker config directories live under | `src/runners/claudeIsolation.ts` |
+| `FOREMAN_CLAUDE_TOKEN_FILE` | `~/.config/foreman/claude-worker-token` | The sandboxed worker's sign-in under `FOREMAN_SANDBOX=all`: your own file, mode 0600, one token. Absolute path. See [The worker sandbox](security.md#the-worker-sandbox-foreman_sandboxall) | `src/security/sandbox.ts` |
 | `FOREMAN_CLAUDE_ENV_ALLOW` | unset | Extra environment variable names (comma or space separated, exact) a worker may inherit from the daemon | `src/runners/claudeIsolation.ts` |
 | `FOREMAN_CLAUDE_ALLOWED_TOOLS` | the slot wrapper, plus web tools a playbook grants (git and other read-only commands are left to the CLI's own read-only check) | `;`-separated replacement for the worker's allowed-tools list; `none` allows nothing extra. A rule for a tool the worker is not offered (`--tools`) has no effect; offer it with `--tools` in `FOREMAN_CLAUDE_ARGS` | `src/runners/cliRunners.ts` |
 | `FOREMAN_CLAUDE_DISALLOWED_TOOLS` | `npm test`, `npm t`, `npm run test`, `npm run verify`, and web tools a playbook does not grant | `;`-separated replacement for the worker's denied-tools list; `none` denies nothing | `src/runners/cliRunners.ts` |

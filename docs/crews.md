@@ -51,7 +51,7 @@ never followed), and a diff that changes them or a `.mcp.json` is a hard pre-rev
 tools; the `api` and `codex-cli` runners get no web tools; `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the whole allow
 list and `FOREMAN_CLAUDE_DISALLOWED_TOOLS` the whole deny list, web rules included; a forged playbook may not set
 `web` (the forge strips it, approve refuses it). What the host list does NOT do: it limits the `WebFetch` tool, not
-the worker. The claude-code worker is not sandboxed (see [The sandbox](security.md#the-sandbox-foreman_sandbox)), so the
+the worker. The claude-code worker is not sandboxed by default, and with `FOREMAN_SANDBOX=all` still reaches any host on 443 (see [The sandbox](security.md#the-sandbox-foreman_sandbox)), so the
 list keeps an honest worker on its sources; it is not a network boundary against one that a page has steered. What it still opens: a search query and a fetch URL carry text out of the
 machine to the search service and those hosts (and WebFetch sends each host name to Anthropic for a safety check);
 search results and fetched pages are text an outsider wrote — search results from any site, not only the listed

@@ -7,7 +7,8 @@
   any client that can reach the port can send any run id.
 - Runners work in a worktree or scratch dir, never in your checkout, and only an approval makes
   Foreman land anything in your repo. That keeps a worker's mistake out of your repo, not a hostile
-  worker: the `claude-code` and `codex-cli` workers are not sandboxed (see "What it does NOT
+  worker: the `claude-code` worker is sandboxed only with `FOREMAN_SANDBOX=all` (off by default), the
+  `codex-cli` worker never (see "What it does NOT
   cover" below), a worktree jail shares the real repository's `.git`, and the approve endpoint
   takes no proof of who is calling.
 - The `api` runner's file tools are contained to the jail (symlinks included) and its
@@ -108,7 +109,7 @@ commands under macOS `sandbox-exec`.
 | Value | What happens |
 |---|---|
 | `tests` (default) | The repo's test command, playbook checks, `shell` tickets, the `api` runner's `run_shell` and `use_tool` (a catalog tool), the post-merge check and whatever a `claude-code` worker runs through the slot wrapper (`src/verify/testSlot.ts`: its suite, a test file, the typecheck, a project script) run sandboxed. |
-| `all` | Accepted, and reserved for sandboxing the worker too. **In this build it behaves exactly as `tests`**; `serve` says so at start. |
+| `all` | `tests`, and the `claude-code` worker itself runs sandboxed, signed in by a token file you make: [The worker sandbox](#the-worker-sandbox-foreman_sandboxall). `codex-cli` workers stay unsandboxed. |
 | `off` | No sandbox: everything runs as it did before. This is the rollback — set it and restart. |
 
 Any other value is an error: `serve` refuses to start and a run fails with the reason.
@@ -159,7 +160,8 @@ stat-ed (a program can see that they are directories); nothing in them can. Two 
 
 **What it does NOT cover — read this before relying on it.**
 
-- **The `claude-code` and `codex-cli` workers themselves are not sandboxed.** A worker session
+- **With `tests` the `claude-code` worker itself is not sandboxed, and the `codex-cli` worker is not in any mode.** (With
+  `all`, see [The worker sandbox](#the-worker-sandbox-foreman_sandboxall).) A worker session
   still runs as you, with your files and the daemon's API in reach. Only the commands listed above
   are confined. A worker's own suite run goes through the slot wrapper, which takes its verify
   slot from the daemon *outside* the sandbox and then runs the suite *inside* it. A `claude-code`
@@ -191,11 +193,11 @@ stat-ed (a program can see that they are directories); nothing in them can. Two 
   command could stop one of your LaunchAgents (a watchdog, a bot) until it is loaded again.
   Creating a job that way was refused by launchd in the same review, and a sandboxed command
   cannot write a file under `~/Library/LaunchAgents` (a test covers the write).
-- **It can read the initial arguments and environment of its ancestor processes — the Foreman
+- **It can read the initial arguments and environment of other processes of yours — the Foreman
   daemon included.** The variables Foreman strips from a test command's own environment (keys,
   tokens) are still readable this way if the daemon was *started* with them: the review recovered
-  secrets planted on the launching process, and no profile rule tried closed it. Processes that
-  are not its ancestors did not show theirs. So **do not start the daemon with a secret in its
+  secrets planted on the launching process, and no profile rule tried closed it. On macOS 14.7
+  processes that are not its ancestors did not show theirs; on macOS 27.2 one did. So **do not start the daemon with a secret in its
   environment**; a secret the daemon needs belongs in a file only you can read (mode 0600) outside
   any jail. A test command has no network beyond loopback, but it can write what it read into
   the jail or its output, where a worker (which does have the network) or a person will see it.
@@ -267,6 +269,54 @@ it does not take a test slot.
   points a jail's `node_modules` at the real repository, which a sandboxed command cannot read:
   use the default (`clone`).
 
-**Rollback.** `FOREMAN_SANDBOX=off`, restart the daemon. Nothing is stored; tickets already
+### The worker sandbox (`FOREMAN_SANDBOX=all`)
+
+The `claude-code` worker — the CLI, its Bash tool, its git, hooks — runs under
+`src/security/sandbox/profile-worker.sb` (`src/runners/workerSandbox.ts`).
+
+- **Sign-in.** A token file you make: `FOREMAN_CLAUDE_TOKEN_FILE`, default `~/.config/foreman/claude-worker-token`.
+  It must be your own regular file (no symlink), mode 0600, holding the token on one line, somewhere sandboxed
+  commands cannot read. Foreman reads it at every start of a worker and sets `CLAUDE_CODE_OAUTH_TOKEN` for that
+  process only; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are not passed on. The keychain is never opened. The
+  token is not in any argument, and is cut out of every line the worker prints before it is logged or stored.
+- **Fails closed.** No usable token file, no working `sandbox-exec`, a daemon that is itself inside a sandbox, no slot
+  socket: the worker is not started and the run says why. `foreman doctor` and the `serve` banner say so too.
+- **What it can do.** Read and write its jail (never a `.git` in it, or its `.claude`), a private `HOME`
+  and `TMPDIR`, and the ticket's own CLI directory, `<FOREMAN_HOME>/claude-config/sandboxed-tasks/<ticket>` (not the
+  one an unsandboxed worker uses). Read what a sandboxed test command reads, plus Foreman's `src/` and
+  `package.json` (the slot wrapper). Connect to any host on port 443, resolve names, and connect to this run's slot
+  socket. **No loopback at all.** None of those directories can be moved away and replaced by a link.
+- **Its tests.** A sandbox cannot be nested, so the slot wrapper hands its arguments to the daemon over a unix socket
+  made for the run (`src/verify/slotServer.ts`). The daemon takes the jail, the run and the test command from its own
+  records, applies the same command rules, and runs the command under the test sandbox, without the token in its
+  environment. The wrapper's whole output is printed by `--saved`; the saved file is the daemon's, so the
+  `worker suite:` line cannot be forged in this mode (the file-time comparison still can).
+- **The CLI must be readable** inside the sandbox: Homebrew's and `/usr/local`'s are; one under your home needs its
+  tree in `FOREMAN_SANDBOX_RO`.
+- Only under `all`, the test sandbox also refuses moving the jail (or the run's temp and home) away.
+
+**What it does NOT stop.**
+
+- **Code a worker runs can read its token** (its own environment) **and send it, or anything in the jail, to any host on
+  port 443**, or out through DNS. SBPL cannot name a host. Use a token made for this alone, and revoke it if in doubt.
+  A worker can also write its token, plain or encoded, into its work: what is cut is only the literal text it prints.
+- **A process's initial environment is readable by other processes of the same user**, sandboxed or not (observed on
+  macOS 27.2; no profile rule tried closed it): another worker's code or a test command running at the same time can
+  read the token from the CLI's process, and the daemon's initial environment too. Those commands have no network of
+  their own (a worker has), but can leave what they read in their jail. Start the daemon with no secret in its environment.
+- Reading the real repository's whole `.git` in a worktree jail (all history, every branch, its config).
+- Asking launchd to unload one of your jobs (as for the test sandbox, above).
+- Loopback services through its tests: a suite runs under the test sandbox, whose loopback rules are unchanged.
+- A directory holding a `.git` can be renamed into the jail. The worker's own git acts on it inside the sandbox, and
+  Foreman's own git runs none of its programs (pinned config, drivers switched off by name; tests cover it). Do not run
+  your own git inside a jail.
+- Not sandboxed: `codex-cli` workers, dependency provisioning (`npm ci`), Foreman's own git, and the reviewers' CLI
+  (which is offered no tools). No CPU, memory or disk limits. If the daemon is killed outright (SIGKILL), a slot command it was running is not reaped at
+  the next start the way the worker is.
+
+**Switching.** Let running `claude-code` tickets finish (or cancel them) first, both ways: a ticket carried across the
+switch loses its CLI session, and a jail a sandboxed worker left may hold a planted repository an unsandboxed one's git would act on.
+
+**Rollback.** `FOREMAN_SANDBOX=tests` takes the worker out of the sandbox again; `FOREMAN_SANDBOX=off`, restart the daemon. Nothing is stored; tickets already
 parked are unaffected either way.
 

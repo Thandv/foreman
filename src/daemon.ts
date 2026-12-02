@@ -4,7 +4,7 @@ import { sweepJails } from './archive.ts';
 import { backupIfDue, backupSettings, sameDiskWarning } from './backup.ts';
 import { APPROVAL_DRAIN_CAP_MS, approvals, pruneStaleMainWorktrees } from './gate.ts';
 import { modeSummary } from './localOnly.ts';
-import { sandboxMode, sandboxSummary, selfTest } from './security/sandbox.ts';
+import { sandboxSummary, selfTest } from './security/sandbox.ts';
 import { probeCloud } from './models.ts';
 import { acquireDaemonLock } from './lock.ts';
 import { Store } from './queue.ts';
@@ -38,9 +38,6 @@ export async function serve(): Promise<number> {
   process.stdout.write(`home ${config.home}\n`);
   process.stdout.write(`mode ${modeSummary()}\n`);
   process.stdout.write(`${await sandboxSummary()}\n`);
-  if (sandboxMode() === 'all') {
-    process.stdout.write('FOREMAN_SANDBOX=all: the claude-code worker is not sandboxed in this build; `all` behaves as `tests`\n');
-  }
   let lastMode = modeSummary();
   const cloudTimer = setInterval(() => {
     void probeCloud().catch(() => null).then(() => {

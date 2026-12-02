@@ -22,6 +22,7 @@ Foreman is one Node process: an HTTP server and a scheduler loop over one SQLite
 | `src/models.ts` | The model roster: aliases, specs, the model-plane config. |
 | `src/verify/council.ts` | The advisory council: several model opinions and a chair verdict. |
 | `src/isolate.ts` | The jail: a git worktree per run, and the record of what the run changed. |
+| `src/security/sandbox.ts` | The OS sandbox: its switch, the profiles' parameters, the self-test, and the sandboxed worker's token file. |
 | `src/runners/proctree.ts` | Reads the process table so a run's whole process tree can be found and stopped. |
 | `src/skills.ts` | Skills a role may carry, and their per-ticket limits. |
 | `src/db.ts` | The SQLite schema and its migrations. |

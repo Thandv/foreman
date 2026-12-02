@@ -186,8 +186,10 @@ Env: FOREMAN_HOME, FOREMAN_PORT, FOREMAN_MAX_WORKERS, FOREMAN_DB, FOREMAN_CLAUDE
      FOREMAN_SANDBOX=off|tests|all (default tests: test commands, playbook checks, shell tickets, run_shell, use_tool and
      the post-merge check run under sandbox-exec — they write only their jail and a private temp/home, read nothing
      under /Users but the jail (and, read-only, a worktree jail's real .git), and cannot reach the daemon's port. The claude-code worker itself is NOT sandboxed
-     yet; all behaves as tests. off = no sandbox, the rollback. If sandbox-exec cannot be used the run fails,
+     in this mode; all sandboxes it too, signed in by FOREMAN_CLAUDE_TOKEN_FILE. off = no sandbox, the rollback. If sandbox-exec cannot be used the run fails,
      and serve refuses to start),
+     FOREMAN_CLAUDE_TOKEN_FILE (the sandboxed worker's sign-in under all: your own file, mode 0600, default
+     ~/.config/foreman/claude-worker-token; without it no worker starts),
      FOREMAN_SANDBOX_RO (up to 4 extra read-only trees for sandboxed commands, colon-separated; one that is or contains
      /Users, your home, a temp dir, Foreman's home or the real repository is refused — name the subtree),
      FOREMAN_SANDBOX_DENY_PORTS (up to 4 loopback ports closed besides the daemon's; default 8000,8001,8002,3010),
@@ -1764,8 +1766,7 @@ async function main(): Promise<number> {
       // This shell's own mode, beside the daemon's: its Claude CLI sign-in and FOREMAN_LOCAL_ONLY need not be the
       // daemon's. A fresh process holds no down state, so this is `claude auth status` alone, never a model call.
       await probeCloud().catch(() => null);
-      // As THIS shell's environment has it: the daemon reads FOREMAN_SANDBOX from its own, at start.
-      process.stdout.write(`${await sandboxSummary()}\n`);
+      process.stdout.write(whoseLines('sandbox', await sandboxSummary(), d && d.sandbox).map((line) => `${line}\n`).join(''));
       if (d) {
         process.stdout.write(
           `home ${d.home}   workers ${d.workers.active}/${d.workers.max}` +

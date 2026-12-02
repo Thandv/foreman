@@ -60,3 +60,9 @@
 (deny file-write*
   (require-all (subpath (param "JAIL")) (regex #"/\.git(/|$)"))
   (subpath (string-append (param "JAIL") "/.claude")))
+;;   STRICT  optional  set under FOREMAN_SANDBOX=all, where this profile also runs the sandboxed worker's slot commands:
+;; the run's directories cannot be moved away and replaced by a link (observed: a command did, and the link would have
+;; been resolved as the next command's JAIL).
+(if (param "STRICT")
+    (deny file-write-unlink file-write-create
+      (literal (param "JAIL")) (literal (param "TMP")) (literal (param "RUNHOME"))))

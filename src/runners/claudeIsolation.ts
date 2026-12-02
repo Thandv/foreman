@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.ts';
+import { sandboxMode } from '../security/sandbox.ts';
 
 /**
  * A Claude Code worker is the operator's own CLI, and left alone it behaves
@@ -58,10 +59,13 @@ export function claudeConfigRoot(): string {
  * already share its worktree and its conversation. Being a subdirectory also
  * means Foreman's CLAUDE.md can never land on a CLAUDE.md that was already in
  * the root (FOREMAN_CLAUDE_CONFIG_DIR pointed at the operator's ~/.claude).
+ * Under FOREMAN_SANDBOX=all it is a different directory: what a sandboxed
+ * worker writes there (env, hooks) is never read by an unsandboxed CLI, also
+ * after the switch is turned back in the middle of a ticket.
  */
 export function claudeConfigDir(taskId: string): string {
   const safe = taskId.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_';
-  return path.join(claudeConfigRoot(), 'tasks', safe);
+  return path.join(claudeConfigRoot(), sandboxMode() === 'all' ? 'sandboxed-tasks' : 'tasks', safe);
 }
 
 /**
@@ -77,11 +81,15 @@ export function ensureClaudeConfigDir(taskId: string): string {
   const file = path.join(dir, FOREMAN_CLAUDE_MD);
   let current: string | null = null;
   try {
-    current = fs.readFileSync(file, 'utf8');
+    // A worker can write this directory: a link (or a FIFO) left in the file's place is replaced, never followed.
+    if (fs.lstatSync(file).isFile()) current = fs.readFileSync(file, 'utf8');
   } catch {
     current = null;
   }
-  if (current !== FOREMAN_CLAUDE_MD_BODY) fs.writeFileSync(file, FOREMAN_CLAUDE_MD_BODY, { mode: 0o600 });
+  if (current !== FOREMAN_CLAUDE_MD_BODY) {
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.writeFileSync(file, FOREMAN_CLAUDE_MD_BODY, { mode: 0o600, flag: 'wx' });
+  }
   return dir;
 }
 

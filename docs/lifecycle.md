@@ -165,8 +165,8 @@ snapshot hang or throw.
 
 Out of scope and unchanged: a worker can still reach the daemon's HTTP API through `FOREMAN_PORT` (the
 `x-foreman-run` header is unauthenticated), and an unsandboxed `claude-code` worker can still open
-`<home>/foreman.db` directly (`node:sqlite`, `sqlite3`). `FOREMAN_SANDBOX=all` is meant to close that, but in this build
-it behaves as `tests` and the `claude-code` worker is not sandboxed, so nothing closes it yet.
+`<home>/foreman.db` directly (`node:sqlite`, `sqlite3`). `FOREMAN_SANDBOX=all` closes both
+for that worker (docs/security.md, "The worker sandbox").
 
 ### A worker's own suite run, and the run deadline
 
@@ -198,7 +198,8 @@ slots from the daemon and runs the command while it holds it.
   tests, then `testSlot: full output saved to <path> (<n> lines)`. The file is what Foreman's
   line reader passes on: blank lines are dropped, a line over 1 MB is split, bytes that are not
   UTF-8 are replaced. `testSlot.ts --saved` prints this run's newest saved output and runs nothing
-  (exit 2 when there is none). The folder is shared by every ticket while workers are unsandboxed.
+  (exit 2 when there is none). The folder is shared by every ticket while workers are unsandboxed;
+  with `FOREMAN_SANDBOX=all` the daemon keeps it, the worker cannot open it, and the last line says to use `--saved`.
 - **A worker's wait for a slot is not charged to its run**, up to `FOREMAN_SLOT_WAIT_CREDIT_MS`
   (30 minutes for the whole run; `0` gives none). Past that the run's clock runs again even while
   the wrapper is still waiting. The `x-foreman-run` header is not authenticated: any local

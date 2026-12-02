@@ -3,6 +3,8 @@
  * session runs project code: its full test suite, and a targeted command (one
  * test file, the typecheck, a project script). Both run through runTests, so
  * under the same OS sandbox as the gate's test stage (security/sandbox.ts).
+ * Started with FOREMAN_SLOT_SOCK (a sandboxed worker, FOREMAN_SANDBOX=all) it runs nothing itself: it hands the
+ * arguments to the daemon over that socket and prints what comes back (slotServer.ts).
  * The worker may not run them directly: it writes the files they execute (the
  * test file, the package.json script, .npmrc, node_modules/.bin), so a direct
  * `npm run` was any command at all, run as the operator with nothing around it.
@@ -36,22 +38,26 @@
  */
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { config, daemonUrl } from '../config.ts';
 import { installProcessRecorder } from '../runners/freezeInstall.ts';
 import { OUTPUT_HEADER, RUN_HEADER, WRAPPER_PID_HEADER } from './slots.ts';
 import { outputDir, resultFileFor, savedOutputs, SuiteLog } from './suiteOutput.ts';
-import { detectTestCmd, runTests } from './tests.ts';
+import { detectTestCmd, runTests, type TestResult } from './tests.ts';
 
 /** The ticket's test command, handed to the worker session by the CLI runner. */
 export const WORKER_TEST_CMD_ENV = 'FOREMAN_WORKER_TEST_CMD';
 /** Which run the worker session belongs to, handed to it the same way. Unset (an older worker env, a person at a shell): as before. */
 export const RUN_ID_ENV = 'FOREMAN_RUN_ID';
 
+/** This run's slot socket (slotServer.ts), in a sandboxed worker's environment. */
+export const SLOT_SOCK_ENV = 'FOREMAN_SLOT_SOCK';
+
 /** Exit code when this run already has a suite run in progress: nothing was run, and no slot was taken. */
 export const EXIT_ALREADY_RUNNING = 4;
 /** Lines of the suite's own output printed at the end; the whole of it is in the saved file. */
-const TAIL_LINES_FAILED = 40;
+export const TAIL_LINES_FAILED = 40;
 const TAIL_LINES_PASSED = 20;
 /** A daemon too old to say how many are ahead: the wait is announced once it has lasted this long. */
 const QUEUED_NOTICE_MS = 2_000;
@@ -68,7 +74,7 @@ export interface SlotBusy {
   busy: { secs: number; pid: number | null; output: string | null };
 }
 
-function parseBusy(body: string): SlotBusy {
+export function parseBusy(body: string): SlotBusy {
   // `busy <seconds> <pid|-> <path…>` (slots.ts claimRunLease); anything else still means busy.
   const m = /^busy (\d+) (\d+|-)(?: (.+))?$/.exec(body.trim().split('\n')[0] ?? '');
   return { busy: { secs: m ? Number(m[1]) : 0, pid: m && m[2] !== '-' ? Number(m[2]) : null, output: m?.[3] ?? null } };
@@ -265,35 +271,99 @@ async function runTargeted(cmd: string): Promise<number> {
   return result.passed ? 0 : 1;
 }
 
+/** The command the wrapper's arguments ask for, and whether it is a targeted run; or why it is refused. */
+export function chooseCommand(argv: readonly string[], ticketCmd: string | null, detected: string | null): { cmd: string; targeted: boolean } | { refused: string } {
+  const dash = argv.indexOf('--');
+  const args = dash >= 0 ? argv.slice(dash + 1) : null;
+  const cmd = args ? commandLine(args).trim() : ticketCmd ?? detected ?? '';
+  if (!cmd) {
+    return {
+      refused:
+        'testSlot: no test command for this directory (the ticket names none and none was detected), so there is no ' +
+        'suite to run. A targeted command still runs after -- (node --test <file>, npx tsc, npm run <script>). Do not ' +
+        'add a manifest or script to make one: report each check you could not run as an (operator) check with its ' +
+        'exact command\n',
+    };
+  }
+  if (args && targetedCommand(args)) return { cmd, targeted: true };
+  if (!wrappableCommand(cmd, ticketCmd, detected)) {
+    return {
+      refused:
+        `testSlot: refused '${cmd}': only the ticket's test command, npm test, npm run <script>, ` +
+        'node --test or npx tsc run through here\n',
+    };
+  }
+  return { cmd, targeted: false };
+}
+
+/** A finished suite run: its result file, and what is printed of it. `saved` is the last line for a saved output. */
+export function reportSuite(
+  cmd: string, result: TestResult, log: SuiteLog, out: (text: string) => void, err: (text: string) => void, saved: (file: string) => string,
+): number {
+  log.close();
+  // The end of the output, then every failing test LAST: whatever slice of this a reader keeps (`| tail`), the
+  // assertions and the two lines below are in it.
+  const tail = log.lastLines(result.passed ? TAIL_LINES_PASSED : TAIL_LINES_FAILED);
+  if (tail.length) out(`--- last ${tail.length} of ${log.lines} lines ---\n${tail.join('\n')}\n`);
+  if (!result.passed && log.failing.lines.length) {
+    out(`--- failing tests ---\n${log.failing.lines.join('\n')}\n`);
+    if (log.failing.dropped) out(`(${log.failing.dropped} more lines of failing tests are in the saved output)\n`);
+  }
+  const verdict = `testSlot: ${cmd} ${result.passed ? 'PASSED' : 'FAILED'}\n`;
+  // For the daemon (workerSuite.ts), beside the output, which stays exactly the suite's. A run cut short writes none.
+  if (log.file && !log.problem) try { fs.writeFileSync(resultFileFor(log.file), verdict, { flag: 'wx', mode: 0o600 }); } catch { /* stderr has it */ }
+  err(verdict);
+  out(
+    log.file && !log.problem
+      ? `testSlot: full output saved to ${saved(log.file)} (${log.lines} lines)\n`
+      : `testSlot: full output NOT saved (${log.problem ?? 'unknown'})\n`,
+  );
+  return result.passed ? 0 : 1;
+}
+
+/** A sandboxed worker's wrapper: the daemon runs it. No socket answer is an error, never a run of our own. */
+function askDaemon(sock: string, argv: string[]): Promise<number> {
+  return new Promise((resolve) => {
+    let code: number | null = null;
+    let buf = '';
+    const conn = net.connect(sock, () => conn.write(`${JSON.stringify(argv)}\n`));
+    conn.setEncoding('utf8');
+    conn.on('data', (chunk: string) => {
+      buf += chunk;
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const msg = JSON.parse(buf.slice(0, nl)) as { o?: string; e?: string; x?: number };
+        buf = buf.slice(nl + 1);
+        if (msg.o !== undefined) out(msg.o);
+        if (msg.e !== undefined) process.stderr.write(msg.e);
+        if (msg.x !== undefined) code = msg.x;
+      }
+    });
+    conn.on('error', (err) => process.stderr.write(`testSlot: the daemon's slot socket: ${err.message}\n`));
+    conn.on('close', () => {
+      if (code === null) process.stderr.write('testSlot: the daemon ended this run before it finished; nothing here counts\n');
+      resolve(code ?? 2);
+    });
+  });
+}
+
 async function main(argv: string[]): Promise<number> {
   // A reader that closed the pipe gets no more output; the suite and its saved file are not its to end.
   process.stdout.on('error', () => { stdoutGone = true; });
+  const sock = process.env[SLOT_SOCK_ENV]?.trim();
+  if (sock) return askDaemon(sock, argv);
   const runId = process.env[RUN_ID_ENV]?.trim() || null;
   // This wrapper's to send, not the suite's to inherit: a suite that starts wrappers of its own is not this run asking again.
   delete process.env[RUN_ID_ENV];
   if (argv[0] === '--saved') return printSaved(runId);
-  const dash = argv.indexOf('--');
   const ticketCmd = process.env[WORKER_TEST_CMD_ENV]?.trim() || null;
-  const detected = ticketCmd ? null : detectTestCmd(process.cwd());
-  const args = dash >= 0 ? argv.slice(dash + 1) : null;
-  const cmd = args ? commandLine(args).trim() : ticketCmd ?? detected ?? '';
-  if (!cmd) {
-    process.stderr.write(
-      'testSlot: no test command for this directory (the ticket names none and none was detected), so there is no ' +
-        'suite to run. A targeted command still runs after -- (node --test <file>, npx tsc, npm run <script>). Do not ' +
-        'add a manifest or script to make one: report each check you could not run as an (operator) check with its ' +
-        'exact command\n',
-    );
+  const chosen = chooseCommand(argv, ticketCmd, ticketCmd ? null : detectTestCmd(process.cwd()));
+  if ('refused' in chosen) {
+    process.stderr.write(chosen.refused);
     return 2;
   }
-  if (args && targetedCommand(args)) return runTargeted(cmd);
-  if (!wrappableCommand(cmd, ticketCmd, detected)) {
-    process.stderr.write(
-      `testSlot: refused '${cmd}': only the ticket's test command, npm test, npm run <script>, ` +
-        'node --test or npx tsc run through here\n',
-    );
-    return 2;
-  }
+  const { cmd } = chosen;
+  if (chosen.targeted) return runTargeted(cmd);
 
   const base = daemonUrl(config.host, config.port);
   const started = Date.now();
@@ -339,25 +409,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     const result = await runTests(process.cwd(), cmd, stopped, (line) => log.line(line));
     if (stopped.aborted) log.line('testSlot: stopped by a signal before the suite finished; this output is cut short');
-    log.close();
-    // The end of the output, then every failing test LAST: whatever slice of this a reader keeps (`| tail`), the
-    // assertions and the two lines below are in it.
-    const tail = log.lastLines(result.passed ? TAIL_LINES_PASSED : TAIL_LINES_FAILED);
-    if (tail.length) out(`--- last ${tail.length} of ${log.lines} lines ---\n${tail.join('\n')}\n`);
-    if (!result.passed && log.failing.lines.length) {
-      out(`--- failing tests ---\n${log.failing.lines.join('\n')}\n`);
-      if (log.failing.dropped) out(`(${log.failing.dropped} more lines of failing tests are in the saved output)\n`);
-    }
-    const verdict = `testSlot: ${cmd} ${result.passed ? 'PASSED' : 'FAILED'}\n`;
-    // For the daemon (workerSuite.ts), beside the output, which stays exactly the suite's. A run cut short writes none.
-    if (log.file && !log.problem) try { fs.writeFileSync(resultFileFor(log.file), verdict, { flag: 'wx', mode: 0o600 }); } catch { /* stderr has it */ }
-    process.stderr.write(verdict);
-    out(
-      log.file && !log.problem
-        ? `testSlot: full output saved to ${log.file} (${log.lines} lines)\n`
-        : `testSlot: full output NOT saved (${log.problem ?? 'unknown'})\n`,
-    );
-    return result.passed ? 0 : 1;
+    return reportSuite(cmd, result, log, out, (text) => process.stderr.write(text), (file) => file);
   } finally {
     log.close();
     release?.();
