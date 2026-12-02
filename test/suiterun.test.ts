@@ -131,6 +131,8 @@ function wrapper(
     TMPDIR: s.tmp,
   };
   delete env['FOREMAN_RUN_ID'];
+  // A worker's session is not inside node:test: a `node --test` the wrapper runs would otherwise skip its files.
+  delete env['NODE_TEST_CONTEXT'];
   if (opts.runId) env['FOREMAN_RUN_ID'] = opts.runId;
   const child = spawn(process.execPath, [...(opts.nodeArgs ?? []), WRAPPER, ...(opts.args ?? [])], { cwd: s.work, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -186,8 +188,9 @@ test('the brief tells a worker to run the suite once, alone, at the end, and to 
   const before =
     '\n---\nSHELL: this session is headless and nobody can approve a command. ' +
     'Your tools are Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop; Monitor and TaskStop watch and stop a ' +
-    'command you started with run_in_background. These run without ' +
-    `approval: ${wrapperCmd}, git status, git diff, git log, git show (plus read-only inspection). Anything else — a bare interpreter, compiler or ` +
+    'command you started with run_in_background (a long targeted run, never the full suite). These run without ' +
+    `approval: ${wrapperCmd}, plus what the CLI itself judges read-only (ls, grep, git status/diff/log/show with ` +
+    'ordinary flags). Anything else — a bare interpreter, compiler or ' +
     'script — is refused. Never add a manifest, script, wrapper or config the ticket did not ask for (a package.json, ' +
     'Makefile, .npmrc, shell script or settings file) to run something this list refuses: list each check you could ' +
     'not run in your final report as `(operator) <exact command>`, and the operator runs it at the gate. ' +
@@ -355,6 +358,13 @@ test('a targeted command (-- npm run <script>) runs at once while every slot is 
       assert.deepEqual(verifySlotStats(), { active: 1, waiting: 0 }, 'it never queued');
       assert.deepEqual(fs.existsSync(s.outDir) ? savedOutputs(s.outDir, 'r_targeted') : [], [], 'nothing saved');
       assert.equal(readWorkerSuite(s.outDir, 'r_targeted', null).status, 'none', "not recorded as the worker's suite");
+      // Each argument stays one word: a name pattern with a space and a `|` selects what it says, as run directly.
+      fs.writeFileSync(path.join(s.work, 'names.test.mjs'), "import test from 'node:test';\nfor (const n of ['alpha beta', 'alpha gamma', 'zeta']) test(n, () => {});\n");
+      const named = wrapper(s, d.port, 'npm test', { runId: 'r_named', args: ['--', 'node', '--test', '--test-name-pattern=alpha beta|zeta', 'names.test.mjs'] });
+      assert.equal(await exitOf(named, 'the name-pattern run'), 0, named.stderr());
+      assert.match(named.stdout(), /^ℹ tests 2$/m, `two of the three tests ran:\n${named.stdout()}`);
+      assert.match(named.stdout(), /alpha beta/);
+      assert.doesNotMatch(named.stdout(), /alpha gamma/);
       // A full-suite form after -- is not targeted: it waits for the slot like the suite (here it gives up, never run).
       const suite = wrapper(s, d.port, 'npm test', { runId: 'r_suiteform', args: ['--', 'npm', 'run', 'verify'] });
       assert.equal(await exitOf(suite, 'the full-suite form'), 3, suite.stderr());

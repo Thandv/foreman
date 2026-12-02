@@ -50,3 +50,13 @@
 ;; a directory fails (EMFILE) or never fires.
 (if (param "ALLOW_FSEVENTS")
     (allow mach-lookup (global-name "com.apple.FSEvents")))
+
+;; the jail's git metadata and its Claude settings: readable, never writable. Programs OUTSIDE this sandbox read them
+;; later: the worker's own `git status` / `git diff` (core.fsmonitor, diff.external, a .git file repointed at a gitdir
+;; the suite made: observed, a suite rewrote <jail>/.git and the worker's plain `git status` then ran its fsmonitor
+;; command unsandboxed) and the worker CLI's next round (<jail>/.claude/settings.json: hooks, env, allow rules). Any
+;; .git at any depth, since a worker can `cd` into a subdirectory first. A worktree jail's index, refs and config are
+;; in REAL_GIT, read-only already; this makes a clone jail's .git the same. Stated last: it outranks (read-write JAIL).
+(deny file-write*
+  (require-all (subpath (param "JAIL")) (regex #"/\.git(/|$)"))
+  (subpath (string-append (param "JAIL") "/.claude")))

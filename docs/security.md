@@ -117,8 +117,14 @@ Any other value is an error: `serve` refuses to start and a run fails with the r
 made for that run and removed after it. Read the operating system and the toolchains (`/usr`,
 `/bin`, `/System`, `/Library`, `/opt/homebrew`, `/Applications`, `/private/etc`). In a worktree
 jail, read the real repository's `.git` — so `git status`, `diff` and `log` work — but not write
-it: `git add`, `commit` and `update-ref` there fail (a repository the suite makes for itself,
-inside the jail or under `TMPDIR`, takes commits normally). Use loopback networking, unix sockets
+it: `git add`, `commit` and `update-ref` there fail (a repository the suite makes for itself
+under `TMPDIR` takes commits normally). It can never write a `.git` inside the jail, at any depth, nor
+the jail's `.claude`: programs outside the sandbox read them afterwards — the worker's own
+`git status` runs a config's `core.fsmonitor` (observed: a suite repointed the jail's `.git` file
+at a gitdir it made, and the worker's next `git status` ran its command unsandboxed), and the
+worker CLI's next round loads `.claude/settings.json`. A clone jail's `.git` is now as read-only
+as a worktree jail's; a suite that makes a fixture repository inside the project tree must make
+it under `TMPDIR` instead. Use loopback networking, unix sockets
 inside its own directories, and pseudo-terminals it allocates itself. Read the task of another
 process in the same sandbox (how AddressSanitizer names a file and line).
 If the node Foreman runs on is installed under your home or a temp dir (nvm, an unpacked
@@ -158,8 +164,11 @@ stat-ed (a program can see that they are directories); nothing in them can. Two 
   are confined. A worker's own suite run goes through the slot wrapper, which takes its verify
   slot from the daemon *outside* the sandbox and then runs the suite *inside* it. A `claude-code`
   worker runs project code (its tests, the typecheck, an npm script) only through that wrapper:
-  the commands it may run directly are the wrapper and `git status`/`diff`/`log`/`show`, and those
-  run outside the sandbox.
+  the only command it is granted is the wrapper. Its `git status`/`diff`/`log`/`show` run outside
+  the sandbox when the CLI's own read-only check approves them (no Foreman rule does); the
+  sandbox keeps the jail's `.git` and `.claude` unwritable so code run inside cannot plant
+  config those read. A repository that commits its own `.claude/settings.json` with allow rules
+  or hooks gives its workers what it names (`--setting-sources project`).
 - Foreman's own git calls in a jail, and dependency provisioning (`npm ci`), are not sandboxed.
 - Loopback is every address of this machine: any local service that is not on the closed-port
   list (Ollama, a gateway, a dev server) can be called from a test command. The list is a

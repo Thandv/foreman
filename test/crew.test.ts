@@ -592,14 +592,13 @@ test('fable is deprecated: never a default, still honoured when pinned, and warn
   assert.equal(writes.filter((w) => /'fable'.*deprecated/.test(w)).length, 1);
 });
 
-test('a headless worker may run its own tests and read git, and the allowlist cannot swallow a positional', () => {
+test('a headless worker may run its own tests (through the wrapper only), and the allowlist cannot swallow a positional', () => {
   delete process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
   const args = claudeCodeSpec.buildArgs('do the thing', [], probeTask({ role: 'dev', testCmd: 'python3 -m pytest -q' }));
   const i = args.indexOf('--allowedTools');
   assert.ok(i > args.indexOf('-p') + 1, 'after the prompt, never before it');
   const list: string[] = [];
   for (let j = i + 1; j < args.length && !args[j]!.startsWith('--'); j++) list.push(args[j]!);
-  assert.ok(list.includes('Bash(git diff:*)'));
   assert.ok(list.includes(`Bash(${testSlotCommand()}:*)`), 'the full suite runs through the slot wrapper');
   assert.ok(!list.includes('Bash(python3 -m pytest -q:*)'), "the ticket's full suite is not granted directly");
   assert.ok(!list.includes('Bash(npm test:*)'), 'nor is npm test');
@@ -608,9 +607,12 @@ test('a headless worker may run its own tests and read git, and the allowlist ca
   // run directly was any command at all, unsandboxed: they run only through the wrapper now, which runs them sandboxed.
   assert.deepEqual(
     list.filter((t) => t.startsWith('Bash(')),
-    [`Bash(${testSlotCommand()}:*)`, 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)'],
-    'the wrapper and read-only git: nothing that runs project code directly',
+    [`Bash(${testSlotCommand()}:*)`],
+    'the wrapper only: nothing that runs project code directly',
   );
+  // No git rule either: `Bash(git log:*)` approves `git log --output=<any path>`, and git outside the sandbox runs a
+  // config's core.fsmonitor / diff.external. The CLI's own read-only check decides each git call instead.
+  assert.ok(!list.some((t) => /^Bash\(git/.test(t)), 'no git rule');
   assert.ok(args[i + 1 + list.length]!.startsWith('--'), 'a flag follows the variadic list');
 
   // Full suites are denied directly (deny beats allow), so an allow rule from elsewhere cannot run one unslotted.
@@ -641,7 +643,7 @@ test('a headless claude-code worker is told which commands it may run; other run
   delete process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
   const brief = shellBrief({ runner: 'claude-code', testCmd: 'npm run verify' });
   assert.match(brief, /SHELL: this session is headless/);
-  assert.ok(brief.includes(`approval: ${testSlotCommand()}, git status, git diff, git log, git show (plus read-only inspection)`), brief);
+  assert.ok(brief.includes(`approval: ${testSlotCommand()}, plus what the CLI itself judges read-only (ls, grep, git status/diff/log/show with ordinary flags)`), brief);
   assert.ok(brief.includes(`\`${testSlotCommand()} -- node --test <file>\`, or \`-- npx tsc --noEmit\`, \`-- npm run <script>\``), 'targeted runs, through the wrapper');
   assert.ok(brief.includes(`Run the FULL test suite only as \`${testSlotCommand()}\``), 'the wrapper, by its exact command');
   assert.match(brief, /FOREGROUND[^.]*never with run_in_background, and never end your turn while a test run is still going/);

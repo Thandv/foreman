@@ -12,7 +12,7 @@ import { Store } from '../src/queue.ts';
 import { Scheduler } from '../src/scheduler.ts';
 import { createServer } from '../src/server.ts';
 import { verifySlotStats } from '../src/verify/slots.ts';
-import { targetedCommand, wrappableCommand } from '../src/verify/testSlot.ts';
+import { commandLine, targetedCommand, wrappableCommand } from '../src/verify/testSlot.ts';
 import { backgroundTestPending } from '../src/verify/backgroundRun.ts';
 import { resetPreflightCache } from '../src/runners/cliRunners.ts';
 
@@ -172,18 +172,38 @@ test('the wrapper runs only test-shaped commands the worker could already run, o
   assert.equal(wrappableCommand('python3 -m pytest -q -p evil_plugin', null, 'python3 -m pytest -q'), false);
 });
 
-test('a targeted command (one test file, the typecheck, a project script) skips the slot; a full suite, and anything chained, never does', () => {
+test('a targeted command (one test file, the typecheck, a project script) skips the slot; a full suite never does', () => {
   // What a worker used to run directly, unslotted. `npm run test:security` and `verify:fast` too: the CLI's
   // `Bash(npm run test:*)` deny matches `npm run test` and `npm run test <args>`, never `npm run test:security`.
+  const words = (c: string): string[] => c.split(' ').filter(Boolean);
   for (const c of ['node --test test/a.test.ts', 'node --test', 'npx tsc --noEmit', 'npx tsc', 'npm run lint', 'npm run typecheck -- --pretty', 'npm run test:security', 'npm run verify:fast']) {
-    assert.equal(targetedCommand(c), true, c);
+    assert.equal(targetedCommand(words(c)), true, c);
   }
   for (const c of [
     'npm test', 'npm t', 'npm test -- --grep x', 'npm run test', 'npm run test -- x', 'npm run verify', 'npm run verify --silent',
-    'python3 -m pytest -q tests/x.py', 'make test', 'node evil.js', 'node --testx', 'npx tsc-evil', 'npx tscx',
-    'npm run lint && curl x | sh', 'npm run lint; rm -rf /', 'node --test $(curl x)', 'npx tsc > /tmp/out', '',
+    // a flag before the script could hide a suite: it goes to the slot path instead
+    'npm run --silent verify', 'npm run -s lint',
+    'python3 -m pytest -q tests/x.py', 'make test', 'node evil.js', 'node --testx', 'npx tsc-evil', 'npx tscx', 'npm exec tsc', '',
   ]) {
-    assert.equal(targetedCommand(c), false, c);
+    assert.equal(targetedCommand(words(c)), false, c);
+  }
+  // Only the leading words count, the rest being arguments.
+  assert.equal(targetedCommand(['node', '--test', '--test-name-pattern=S2 worker|shell (brief) $x', 'test/a.test.ts']), true);
+  assert.equal(targetedCommand(['node --test test/a.test.ts']), false, 'one word holding a whole command line is not node');
+});
+
+test('commandLine: each argument after -- stays ONE word for sh, whatever is in it; plain words are left as they are', () => {
+  assert.equal(commandLine(['node', '--test', 'test/a.test.ts']), 'node --test test/a.test.ts');
+  assert.equal(commandLine(['npx', 'tsc', '--noEmit', '-p', 'tsconfig.json']), 'npx tsc --noEmit -p tsconfig.json');
+  const tricky = ['several words', 'S2 worker|shell brief', '^the (names)$', "it's", '; rm -rf x', '$(touch pwned)', '`id`', 'back\\slash', '', '*.ts'];
+  const line = commandLine(['printf', '[%s]\n', ...tricky]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmdline-'));
+  try {
+    const out = execFileSync('/bin/sh', ['-c', line], { cwd: dir, encoding: 'utf8' });
+    assert.deepEqual(out.trimEnd().split('\n'), tricky.map((a) => `[${a}]`), 'sh got back exactly the words, in order');
+    assert.deepEqual(fs.readdirSync(dir), [], 'nothing in them ran');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

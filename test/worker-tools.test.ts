@@ -63,7 +63,7 @@ test('the shell brief names exactly the tools --tools offers, and what Monitor a
       const brief = shellBrief(task);
       const named = /Your tools are ([^;]+);/.exec(brief)?.[1];
       assert.equal(named?.split(', ').join(','), toolsArg(claudeCodeSpec.buildArgs('do it', [], task)), `${task.playbook} ${task.sensitivity}`);
-      assert.match(brief, /Monitor and TaskStop watch and stop a command you started with run_in_background\./);
+      assert.match(brief, /Monitor and TaskStop watch and stop a command you started with run_in_background \(a long targeted run, never the full suite\)\./);
     }
   });
 });

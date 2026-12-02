@@ -81,16 +81,31 @@ function parseBusy(body: string): SlotBusy {
  */
 export const SUITE_COMMANDS: readonly string[] = ['npm test', 'npm t', 'npm run test', 'npm run verify'];
 
+/** One argument as a word for sh: as it is when sh would read nothing in it, else single-quoted. */
+function shWord(a: string): string {
+  return /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+}
+
 /**
- * Whether `cmd` (given after `--`) is a targeted run: `node --test …`, `npx tsc …` or `npm run <script>` other than
- * a full suite — the commands a worker used to be allowed to run directly, where they took no slot. Nothing chained,
- * substituted or redirected, even when it is the ticket's own command.
+ * The arguments after `--` as the line runTests hands to sh, each still the one word the worker's shell made it:
+ * `--test-name-pattern="a b|c"` stays one argument, as when the worker ran the command directly.
  */
-export function targetedCommand(cmd: string): boolean {
-  const c = cmd.trim();
-  if (/[;&|`$<>()\n\\]/.test(c)) return false;
-  if (SUITE_COMMANDS.some((s) => c === s || c.startsWith(`${s} `))) return false;
-  return /^(npm run [\w:.-]+|node --test|npx tsc)(\s|$)/.test(c);
+export function commandLine(args: readonly string[]): string {
+  return args.map(shWord).join(' ');
+}
+
+/**
+ * Whether the arguments after `--` are a targeted run: `node --test …`, `npx tsc …` or `npm run <script>` other
+ * than a full suite — the commands a worker used to be allowed to run directly, where they took no slot. Only the
+ * leading words are checked: the rest go to sh quoted (commandLine), so they are arguments and nothing else, and it
+ * all runs in the sandbox anyway. The script must come right after `run`: a flag there (`npm run --silent verify`)
+ * could hide a full suite, which then takes a slot.
+ */
+export function targetedCommand(args: readonly string[]): boolean {
+  const [a, b, c] = args;
+  if (a === 'node' && b === '--test') return true;
+  if (a === 'npx' && b === 'tsc') return true;
+  return a === 'npm' && b === 'run' && c !== undefined && /^[\w:.][\w:.-]*$/.test(c) && !SUITE_COMMANDS.includes(`npm run ${c}`);
 }
 
 /**
@@ -260,7 +275,8 @@ async function main(argv: string[]): Promise<number> {
   const dash = argv.indexOf('--');
   const ticketCmd = process.env[WORKER_TEST_CMD_ENV]?.trim() || null;
   const detected = ticketCmd ? null : detectTestCmd(process.cwd());
-  const cmd = dash >= 0 ? argv.slice(dash + 1).join(' ').trim() : ticketCmd ?? detected ?? '';
+  const args = dash >= 0 ? argv.slice(dash + 1) : null;
+  const cmd = args ? commandLine(args).trim() : ticketCmd ?? detected ?? '';
   if (!cmd) {
     process.stderr.write(
       'testSlot: no test command for this directory (the ticket names none and none was detected), so there is no ' +
@@ -270,6 +286,7 @@ async function main(argv: string[]): Promise<number> {
     );
     return 2;
   }
+  if (args && targetedCommand(args)) return runTargeted(cmd);
   if (!wrappableCommand(cmd, ticketCmd, detected)) {
     process.stderr.write(
       `testSlot: refused '${cmd}': only the ticket's test command, npm test, npm run <script>, ` +
@@ -277,7 +294,6 @@ async function main(argv: string[]): Promise<number> {
     );
     return 2;
   }
-  if (dash >= 0 && targetedCommand(cmd)) return runTargeted(cmd);
 
   const base = daemonUrl(config.host, config.port);
   const started = Date.now();

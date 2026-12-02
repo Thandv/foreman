@@ -380,8 +380,9 @@ export function shellBrief(task: Pick<Task, 'runner' | 'testCmd'> & Partial<Pick
   return (
     '\n---\nSHELL: this session is headless and nobody can approve a command. ' +
     `Your tools are ${workerToolSet(task).join(', ')}; Monitor and TaskStop watch and stop a command you started ` +
-    'with run_in_background. These run without ' +
-    `approval: ${cmds} (plus read-only inspection). Anything else — a bare interpreter, compiler or ` +
+    'with run_in_background (a long targeted run, never the full suite). These run without ' +
+    `approval: ${cmds}, plus what the CLI itself judges read-only (ls, grep, git status/diff/log/show with ` +
+    'ordinary flags). Anything else — a bare interpreter, compiler or ' +
     'script — is refused. Never add a manifest, script, wrapper or config the ticket did not ask for (a package.json, ' +
     'Makefile, .npmrc, shell script or settings file) to run something this list refuses: list each check you could ' +
     'not run in your final report as `(operator) <exact command>`, and the operator runs it at the gate. ' + suite +

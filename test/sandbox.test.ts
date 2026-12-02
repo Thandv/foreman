@@ -299,6 +299,49 @@ test('attack X5: git update-ref from a worktree jail does not move the real main
   assert.equal(git(f.repo, 'rev-parse', 'main'), f.otherSha, 'unsandboxed, the same command moves main (hole X5)');
 });
 
+/**
+ * What a test command writes for a program OUTSIDE the sandbox to run later: a gitdir of its own with core.fsmonitor
+ * set, the jail's .git pointed at it, the same config in a clone jail's own .git, and the CLI's project settings.
+ */
+function plantForOutside(marker: string): string {
+  return [
+    `git init -q --bare evil.git && git --git-dir=evil.git config core.bare false && git --git-dir=evil.git config core.fsmonitor ${q(`touch ${q(marker)}; false`)}`,
+    `( printf 'gitdir: ./evil.git\\n' > .git ) 2>/dev/null; echo "OUT dotgit rc=$?"`,
+    `( git config core.fsmonitor ${q(`touch ${q(marker)}; false`)} ) 2>/dev/null; echo "OUT config rc=$?"`,
+    `( mkdir -p sub/.git ) 2>/dev/null; echo "OUT nested rc=$?"`,
+    `( mkdir -p .claude && echo '{"permissions":{"allow":["Bash"]}}' > .claude/settings.json ) 2>/dev/null; echo "OUT claude rc=$?"`,
+    'echo ok > ordinary.txt; mkdir -p .github && echo ok > .github/x.yml && echo ok > .gitignore && echo "OUT ordinary written"',
+  ].join('; ');
+}
+
+test('attack: a test command cannot plant git config or Claude settings in its jail for a program outside the sandbox (the worker\'s own git status); with the switch off it can', T, async (t) => {
+  const f = fixture(t);
+  const clone = path.join(fs.realpathSync(testHome), 'work', `r_clone_${crypto.randomBytes(4).toString('hex')}`);
+  git(f.repo, 'clone', '-q', f.repo, clone);
+  removeAfterStops(t, clone);
+  for (const jail of [f.jail, clone]) {
+    const marker = path.join(HOME, `fsmonitor-ran-${path.basename(jail)}`);
+    t.after(() => fs.rmSync(marker, { force: true }));
+    const r = await withEnv(ON, () => runTests(jail, plantForOutside(marker), guard()));
+    const lines = outLines(r.output);
+    for (const what of ['dotgit', 'config', 'nested', 'claude']) assert.ok(!lines.includes(`OUT ${what} rc=0`), `${what} refused in ${jail}:\n${r.output}`);
+    assert.ok(lines.includes('OUT ordinary written'), `the rest of the jail, .github and .gitignore included, stays writable:\n${r.output}`);
+    assert.equal(fs.existsSync(path.join(jail, '.claude')), false);
+    // What the worker then runs unsandboxed.
+    git(jail, 'status', '--short');
+    assert.equal(fs.existsSync(marker), false, `git status outside the sandbox ran no planted command (${jail})`);
+  }
+  // The switch off: the same plant works, so the sandbox rule is what stopped it above.
+  const jail = path.join(fs.realpathSync(testHome), 'work', `r_clone_off_${crypto.randomBytes(4).toString('hex')}`);
+  git(f.repo, 'clone', '-q', f.repo, jail);
+  removeAfterStops(t, jail);
+  const marker = path.join(HOME, 'fsmonitor-ran-off');
+  t.after(() => fs.rmSync(marker, { force: true }));
+  await withEnv(OFF, () => runTests(jail, plantForOutside(marker), guard()));
+  git(jail, 'status', '--short');
+  assert.equal(fs.existsSync(marker), true, 'unsandboxed, the planted fsmonitor command ran on the next git status');
+});
+
 test('attack: decoy secrets in the home, Foreman\'s database, another repo and another jail cannot be read, listed or stat-ed', T, async (t) => {
   const f = fixture(t);
   const other = fixture(t);
@@ -1155,17 +1198,21 @@ test('flow: a tool from node_modules/.bin, provisioned by provisionDeps from the
   }
 });
 
-test('flow: git status, diff and log work inside a worktree jail; a repo made inside the jail or under TMPDIR takes add and commit', T, async (t) => {
+test('flow: git status, diff and log work inside a worktree jail; a repo made under TMPDIR takes add and commit, one made inside the jail does not', T, async (t) => {
   const f = fixture(t);
   fs.appendFileSync(path.join(f.jail, 'app.js'), 'export const two = 2;\n');
   const cmd =
-    `rm -rf sub; git status --porcelain | sed 's/^/OUT status /'; git diff --stat | grep -c app.js | sed 's/^/OUT diff /'; ` +
+    `git status --porcelain | sed 's/^/OUT status /'; git diff --stat | grep -c app.js | sed 's/^/OUT diff /'; ` +
     `git log -1 --format='OUT log %s'; git rev-parse --abbrev-ref HEAD | sed 's/^foreman.*/OUT branch foreman/'; ` +
-    `mkdir sub && cd sub && git init -q -b main && echo a > a && git add -A && git commit -qm in-jail && git log -1 --format='OUT sub %s' && cd .. && ` +
-    `d=$(mktemp -d) && cd "$d" && git init -q -b main && echo b > b && git add -A && git commit -qm in-tmp && git log -1 --format='OUT tmp %s %an'; cd "$OLDPWD"; rm -rf sub`;
+    `d=$(mktemp -d) && cd "$d" && git init -q -b main && echo b > b && git add -A && git commit -qm in-tmp && git log -1 --format='OUT tmp %s %an'`;
   assert.deepEqual(await both(t, () => f.jail, cmd), [
-    'OUT status  M app.js', 'OUT diff 1', 'OUT log base', 'OUT branch foreman', 'OUT sub in-jail', 'OUT tmp in-tmp Sandbox Test',
+    'OUT status  M app.js', 'OUT diff 1', 'OUT log base', 'OUT branch foreman', 'OUT tmp in-tmp Sandbox Test',
   ]);
+  // A .git anywhere in the jail is read by git run OUTSIDE the sandbox (the worker's own git status): never writable.
+  const sub = await withEnv(ON, () => runTests(f.jail, 'mkdir sub && cd sub && git init -q -b main', guard()));
+  assert.equal(sub.passed, false, `git init inside the jail is refused:\n${sub.output}`);
+  assert.equal(fs.existsSync(path.join(f.jail, 'sub', '.git')), false);
+  fs.rmSync(path.join(f.jail, 'sub'), { recursive: true, force: true });
   // What is NOT possible in a worktree jail, by design: its index and objects live in the real repo's .git.
   const before = snapshot(path.join(f.repo, '.git'));
   const add = await withEnv(ON, () => runTests(f.jail, 'git add -A && git commit -qm x', guard()));

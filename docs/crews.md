@@ -123,11 +123,15 @@ not merge ends with `NOT MERGED: …`, naming the worktree its work is still in.
 
 Headless `claude-code` workers cannot have a command approved, so they get a
 scoped shell allowlist: the slot wrapper (`node <foreman>/src/verify/testSlot.ts`)
-and read-only git, and are told so in their brief. Their tests, typecheck and
+and nothing else, and are told so in their brief. Git has no rule: the CLI's own
+read-only check approves `git status`/`diff`/`log`/`show` with ordinary flags
+(never `--output`, which writes a file anywhere), where a `Bash(git log:*)` rule
+approved every argument. Their tests, typecheck and
 project scripts go through the wrapper, which runs them in the test sandbox: the
 full suite (which waits for a test slot), and at once one test file
 (`-- node --test <file>`), the typecheck (`-- npx tsc --noEmit`) or a project
-script (`-- npm run <script>`).
+script (`-- npm run <script>`); each argument after `--` reaches the command
+as the one word it was (`--test-name-pattern="a b|c"` works as run directly).
 Those three used to be allowed directly; the worker writes what they execute, so
 that let it run any command at all, unsandboxed. The brief says plainly when a
 ticket has no test command, and tells the worker never to add a manifest, script

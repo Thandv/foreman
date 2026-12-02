@@ -261,7 +261,7 @@ function makeCliRunner(spec: CliSpec): Runner {
 
 /**
  * The shell commands a headless Claude Code worker may run without a human to
- * approve them: the slot wrapper and read-only git.
+ * approve them: the slot wrapper, nothing else.
  *
  * `acceptEdits` alone lets the worker write files but refuses every Bash call
  * as "requires approval" — and nobody can approve in a headless session. On
@@ -277,8 +277,19 @@ function makeCliRunner(spec: CliSpec): Runner {
  * rm -rf and a game engine's import, as package.json scripts run with
  * `npm run`. A targeted run takes no slot there; the FULL suite takes one, so
  * it counts against FOREMAN_MAX_VERIFIES like the gate's own runs (see
- * workerShellDenylist). git status/diff/log/show still run directly, outside
- * the sandbox. `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the list
+ * workerShellDenylist).
+ *
+ * No git rule. A `Bash(git log:*)` rule approves every argument, and git run
+ * outside the sandbox is no more read-only than npm: `--output=<path>` writes
+ * any file, and a config the jail's code wrote (core.fsmonitor, diff.external)
+ * runs a command — observed, through a .git file a suite repointed. Without a
+ * rule the CLI's own read-only check decides each git call: it approves
+ * status/diff/log/show/branch/grep with the flags it knows (not --output,
+ * --ext-diff, --textconv) and not in a repository whose .git it cannot trust.
+ * Runs show workers' git calls passing that check (git branch, grep, ls-files
+ * had no rule), and no long flag workers used on status/diff/log/show is
+ * outside it. The tests sandbox keeps the jail's .git and .claude unwritable
+ * (profile-tests.sb). `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the list
  * (`;`-separated), `none` turns it off.
  */
 export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
@@ -289,7 +300,6 @@ export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<
   }
   const list = [
     `Bash(${testSlotCommand()}:*)`,
-    'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)',
     ...workerWebTools(task),
   ];
   return ['--allowedTools', ...list];
