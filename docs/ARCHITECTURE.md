@@ -26,6 +26,7 @@ Foreman is one Node process: an HTTP server and a scheduler loop over one SQLite
 | `src/skills.ts` | Skills a role may carry, and their per-ticket limits. |
 | `src/db.ts` | The SQLite schema and its migrations. |
 | `src/verify/assertionCheck.ts` | Compares a run's test assertions with the base to catch weakened tests. |
+| `src/verify/independentReview.ts` | Records a person's independent review verdict and holds a landing without a matching `land` one when `FOREMAN_INDEPENDENT_REVIEW=required` (`--as-is` does not lift it). |
 | `src/verify/revertTests.ts` | Runs the new tests against the reverted change to show they fail without it. |
 | `src/playbooks.ts` | Loads playbooks (roles and their modes) and checks their skill lists. |
 | `src/prose/metrics.ts` | Prose measurements (sentences, length) for non-code tickets. |

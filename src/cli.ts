@@ -10,13 +10,15 @@ import {
   backupMb, backupNow, backupSettings, requireNoInterruptedRestore, restoreFrom, sameDiskWarning,
 } from './backup.ts';
 import { runDrill } from './drill.ts';
-import { localOnly, modeSummary } from './localOnly.ts';
+import { recordIndependentReview } from './verify/independentReview.ts';
+import { localOnly, modeNotice, modeSummary } from './localOnly.ts';
 import { sandboxSummary } from './security/sandbox.ts';
 import { probeCloud } from './models.ts';
 import { skillVariantFor, tierModel } from './roles.ts';
 import { workerSuiteInJail } from './doctorJail.ts';
 import { doctorTimingLine } from './doctorTiming.ts';
-import { formatSkillList, skillBlock, skillsDoctorLine, skillsFor } from './skills.ts';
+import { SHELL_ENV, whoseLines } from './doctorEnv.ts';
+import { formatSkillList, skillBlock, skillsFor, skillsSummary } from './skills.ts';
 import { stopDaemon, systemDescribe, systemListeners } from './daemonOwner.ts';
 import { Store } from './queue.ts';
 import { serve } from './daemon.ts';
@@ -61,6 +63,8 @@ const USAGE = `foreman — parallel agent mission control
   foreman landed <taskId> --commit <sha> [--by <ticketId>] [--note <text>]
                                           record work you landed by hand: the ticket becomes done and its
                                           dependents are revived (refused unless the commit is on the base branch)
+  foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>
+                                          record your independent review of the latest run's tree (no daemon)
   foreman deps <taskId> --drop <depId>    drop one dependency edge (refused on a running ticket; there is no --add)
   foreman approve <taskId> [--note <text>] accept the staged artifacts (waits for the merge and its check)
                                           --as-is <tree sha> lands work that changed after its review, by naming
@@ -847,12 +851,16 @@ async function main(): Promise<number> {
       const state = await apiCall('/api/state');
       const closed = ['done', 'failed', 'rejected', 'canceled'];
       const tasks = (state.tasks as Task[]).filter((t) => args.flags['all'] || !closed.includes(t.status));
+      // The daemon's mode as the daemon reports it, never this process's: a claude-code ticket queued while the
+      // daemon has fallen back waits, and a board that does not say so reads as idle.
+      const notice = modeNotice(state.mode, state.tasks as Task[]);
+      const modeLine = notice ? `${notice}\n` : '';
       if (!tasks.length) {
         // The archived count belongs here more than anywhere: an empty board
         // with a full archive reads as lost work unless it says otherwise.
         process.stdout.write(
           'no tasks' +
-          (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n',
+          (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n' + modeLine,
         );
         return 0;
       }
@@ -863,7 +871,7 @@ async function main(): Promise<number> {
       const w = state.workers;
       process.stdout.write(
         `\n${w.active}/${w.max} workers busy` + (w.verifying ? `, ${w.verifying} verifying` : '') +
-        (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n',
+        (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n' + modeLine,
       );
       return 0;
     }
@@ -976,6 +984,27 @@ async function main(): Promise<number> {
               'land it by hand or requeue it as --kind code\n'
             : `NOT MERGED: merge-on-approve is off for this ticket — its work is still in ${where}; land it by hand\n`,
         );
+      }
+      return 0;
+    }
+    case 'attach-review': {
+      // In-process, like `drill`: it writes the record and an artifact row; no daemon is involved.
+      const taskId = args._[1];
+      const usage = 'usage: foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>';
+      if (!taskId) throw new Error(usage);
+      for (const key of ['verdict', 'tree']) {
+        if (args.flags[key] === true) throw new Error(`--${key} needs its value\n${usage}`);
+      }
+      const verdict = flagStr(args, 'verdict');
+      const tree = flagStr(args, 'tree');
+      if (!verdict || !['land', 'fix', 'reject'].includes(verdict)) throw new Error(`--verdict must be land, fix or reject\n${usage}`);
+      if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`--tree must be a 40 to 64 digit lowercase hex git tree id\n${usage}`);
+      const store = new Store(config.dbPath);
+      try {
+        const { runId } = recordIndependentReview(store, taskId, { verdict, tree });
+        process.stdout.write(`recorded: independent review ${verdict} for tree ${tree} on run ${runId}\n`);
+      } finally {
+        store.close();
       }
       return 0;
     }
@@ -1751,69 +1780,89 @@ async function main(): Promise<number> {
       // doctor's own loads as warm (a boot warm that failed everywhere still showed every model).
       process.stdout.write(`${doctorTimingLine()}\n`);
       const resident = await residentSummary();
-      const d = await apiCall('/api/doctor');
+      // null when no daemon answered: then every line is this shell's own, and doctor still exits 1.
+      const d = await apiCall('/api/doctor').catch((err: unknown) => {
+        process.stdout.write(`daemon: ${(err as Error).message}\nevery line below describes ${SHELL_ENV}, not the daemon's\n`);
+        return null;
+      });
+      // This shell's own mode, beside the daemon's: its Claude CLI sign-in and FOREMAN_LOCAL_ONLY need not be the
+      // daemon's. A fresh process holds no down state, so this is `claude auth status` alone, never a model call.
+      await probeCloud().catch(() => null);
       // As THIS shell's environment has it: the daemon reads FOREMAN_SANDBOX from its own, at start.
       process.stdout.write(`${await sandboxSummary()}\n`);
-      process.stdout.write(
-        `home ${d.home}   workers ${d.workers.active}/${d.workers.max}` +
-          `   verify lane ${d.workers.verifying}/${d.workers.verifyLane}\n`,
-      );
-      // The cutover block goes first because it is what an operator checking
-      // readiness is here for; everything below is detail underneath it.
-      process.stdout.write(
-        `mode ${d.mode ?? (d.localOnly ? 'LOCAL-ONLY (no cloud models)' : 'mixed (cloud models allowed)')}\n` +
-        `${d.memory ? `⚠ ${d.memory}\n` : ''}` +
-        `   tiers owner=${d.tiers.owner} senior=${d.tiers.senior} worker=${d.tiers.worker}\n`,
-      );
-      if (d.personas?.length) {
-        process.stdout.write('\nadopted personas:\n');
-        for (const p of d.personas) {
-          // A persona that is adopted but not served is the one state worth
-          // shouting about: routing already points at it.
-          process.stdout.write(
-            `  ${p.serving ? 'ok  ' : 'DOWN'} ${String(p.alias).padEnd(20)} ${p.url}` +
-            `${p.serving ? '' : `  — nothing is listening; run: foreman persona serve ${p.id}`}\n`,
-          );
-        }
-      }
-      process.stdout.write(`spend today $${d.budget.spentToday.toFixed(4)} of $${d.budget.dailyCapUsd.toFixed(2)} cap\n\nmodels:\n`);
-      for (const m of d.models) {
+      if (d) {
         process.stdout.write(
-          `  ${m.ok ? 'ok  ' : 'DOWN'} ${m.alias.padEnd(14)} ${m.provider}/${m.model}${m.local ? ' [local]' : ''}` +
-            `${m.ok ? ` ${m.latencyMs}ms` : ` — ${m.error}`}\n`,
+          `home ${d.home}   workers ${d.workers.active}/${d.workers.max}` +
+            `   verify lane ${d.workers.verifying}/${d.workers.verifyLane}\n`,
         );
       }
-      process.stdout.write('\nrunners:\n');
-      for (const r of d.runners) {
-        process.stdout.write(`  ${r.ok ? 'ok  ' : 'n/a '} ${r.id.padEnd(14)}${r.ok ? '' : ` — ${r.reason}`}\n`);
+      // The cutover block goes first because it is what an operator checking
+      // readiness is here for; everything below is detail underneath it. The
+      // daemon's tiers stay under the daemon's mode; this shell's mode, where it
+      // differs, comes after them (doctorEnv.ts).
+      const [modeFirst, ...modeRest] = whoseLines(
+        'mode',
+        modeSummary(),
+        d && (d.mode ?? (d.localOnly ? 'LOCAL-ONLY (no cloud models)' : 'mixed (cloud models allowed)')),
+      );
+      process.stdout.write(
+        `${modeFirst}\n` +
+        (d
+          ? `${d.memory ? `⚠ ${d.memory}\n` : ''}` +
+            `   tiers owner=${d.tiers.owner} senior=${d.tiers.senior} worker=${d.tiers.worker}\n`
+          : '') +
+        modeRest.map((line) => `${line}\n`).join(''),
+      );
+      if (d) {
+        if (d.personas?.length) {
+          process.stdout.write('\nadopted personas:\n');
+          for (const p of d.personas) {
+            // A persona that is adopted but not served is the one state worth
+            // shouting about: routing already points at it.
+            process.stdout.write(
+              `  ${p.serving ? 'ok  ' : 'DOWN'} ${String(p.alias).padEnd(20)} ${p.url}` +
+              `${p.serving ? '' : `  — nothing is listening; run: foreman persona serve ${p.id}`}\n`,
+            );
+          }
+        }
+        process.stdout.write(`spend today $${d.budget.spentToday.toFixed(4)} of $${d.budget.dailyCapUsd.toFixed(2)} cap\n\nmodels:\n`);
+        for (const m of d.models) {
+          process.stdout.write(
+            `  ${m.ok ? 'ok  ' : 'DOWN'} ${m.alias.padEnd(14)} ${m.provider}/${m.model}${m.local ? ' [local]' : ''}` +
+              `${m.ok ? ` ${m.latencyMs}ms` : ` — ${m.error}`}\n`,
+          );
+        }
+        process.stdout.write('\nrunners:\n');
+        for (const r of d.runners) {
+          process.stdout.write(`  ${r.ok ? 'ok  ' : 'n/a '} ${r.id.padEnd(14)}${r.ok ? '' : ` — ${r.reason}`}\n`);
+        }
+        process.stdout.write('\nagents:\n');
+        if (!d.agents.length) process.stdout.write('  (none — drop .json or .md defs in $FOREMAN_HOME/agents)\n');
+        for (const a of d.agents) {
+          const warn = a.findings.filter((f: { severity: string }) => f.severity === 'warn').length;
+          process.stdout.write(`  ok   ${a.id.padEnd(14)}${a.model ? a.model.padEnd(14) : ''.padEnd(14)}${a.description.slice(0, 60)}${warn ? `  [${warn} warning(s)]` : ''}\n`);
+        }
+        for (const r of d.refusedAgents) process.stdout.write(`  BLOCKED ${r.id} — ${r.reason}\n`);
       }
-      process.stdout.write('\nagents:\n');
-      if (!d.agents.length) process.stdout.write('  (none — drop .json or .md defs in $FOREMAN_HOME/agents)\n');
-      for (const a of d.agents) {
-        const warn = a.findings.filter((f: { severity: string }) => f.severity === 'warn').length;
-        process.stdout.write(`  ok   ${a.id.padEnd(14)}${a.model ? a.model.padEnd(14) : ''.padEnd(14)}${a.description.slice(0, 60)}${warn ? `  [${warn} warning(s)]` : ''}\n`);
-      }
-      for (const r of d.refusedAgents) process.stdout.write(`  BLOCKED ${r.id} — ${r.reason}\n`);
       const parallelism = await checkOllamaParallelism();
       process.stdout.write(
         `\nollama parallelism: ${parallelism.numParallel ?? 'unknown'}` +
           `${parallelism.ok ? '' : `  ⚠ ${parallelism.advice}`}\n`,
       );
       process.stdout.write(`warm models resident before doctor pinged them: ${resident}\n`);
-      // Read here, from this shell's FOREMAN_SKILLS_DIR: the daemon reads its
-      // own environment, and its /api/doctor does not report skills.
-      process.stdout.write(`${skillsDoctorLine()}\n`);
+      // The daemon's skills (its own FOREMAN_SKILLS_DIR), then this shell's where they differ.
+      for (const line of whoseLines('skills', skillsSummary(), d && d.skills)) process.stdout.write(`${line}\n`);
       process.stdout.write(`${await workerSuiteInJail()}\n`);
-      if (d.bench) {
+      if (d?.bench) {
         process.stdout.write(`\nbench (${new Date(d.bench.measuredAt).toLocaleString()}):\n`);
         for (const m of [...d.bench.models].sort((a: { score: number }, b: { score: number }) => b.score - a.score)) {
           process.stdout.write(`  ${m.alias.padEnd(16)}score ${m.score.toFixed(2)}  ${m.tokensPerSec} tok/s\n`);
         }
         process.stdout.write(`  roster: ${Object.entries(d.bench.roster).map(([k, v]) => `${k}=${v}`).join('  ')}\n`);
-      } else {
+      } else if (d) {
         process.stdout.write('\nno bench yet — run: foreman doctor --bench\n');
       }
-      return 0;
+      return d ? 0 : 1;
     }
     case 'receipts': {
       const taskId = args._[1];
@@ -2207,4 +2256,4 @@ const code = await main().catch((err: unknown) => {
   process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
   return 1;
 });
-if (code >= 0) process.exit(code);
+if (code >= 0) process.stdout.write('', () => process.exit(code));

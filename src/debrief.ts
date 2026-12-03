@@ -712,7 +712,7 @@ export function openLedgerForReceipt(dbPath: string): Store {
       store.spentToday();
       store.addReceipt({ kind: 'debrief:probe', provider: 'none', model: 'none', local: true });
     } finally {
-      db.exec('ROLLBACK');
+      if (db.isTransaction) db.exec('ROLLBACK');
     }
   } catch (err) {
     db.close();
@@ -1182,18 +1182,21 @@ function collectAt(store: Store, subjectId: string, opts: CollectOptions, scale:
     for (const row of ledgerRows) {
       // A cascade is Foreman's own doing; the status trail already lists it as a stop, not as an operator's act.
       if (row.actor === 'system') continue;
-      const kinds = row.action === 'approve' ? ['approve', 'approve-as-is', 'approve-not-landed'] : [row.action];
+      const kinds = row.action === 'approve' ? ['approve', 'approve-as-is', 'approve-not-landed'] : row.action === 'landed' ? ['landed', 'approve'] : [row.action];
       // A row is written when its decision's outcome is known, so its own status events come just before it and
       // after the previous row of the same kind (an approval's merge and main check can take many minutes).
       const after = lastRowAt.get(row.action) ?? -Infinity;
       lastRowAt.set(row.action, row.at);
-      const match = operator.filter((o) => kinds.includes(o.action) && !rowTaken.has(o) && o.at > after && o.at <= row.at + 1_000).pop();
+      const match = operator.filter((o) => kinds.includes(o.action) && !rowTaken.has(o) && o.at > after && o.at <= row.at + 1_000
+        // markLanded writes the done event with its row, so an approve read from it is this landing, not an earlier approval.
+        && (o.action !== 'approve' || row.action !== 'landed' || o.at >= row.at - 1_000)).pop();
       const by = row.actor === 'owner-model' ? 'owner-gate' as const : 'human' as const;
       const note = bound(row.note, cap.text);
       const landedAsIs = row.asIs === true && row.merged === true;
       if (match) {
         rowTaken.add(match);
         match.by = by;
+        if (row.action === 'landed') match.action = 'landed';
         if (landedAsIs && match.action === 'approve') match.action = 'approve-as-is';
         if (row.action === 'cancel') {
           if (note) match.said = note;
@@ -1509,7 +1512,7 @@ export function classifyGate(
     const v = latestBefore(r.at);
     signals.push(v?.verdict === 'pass' ? `operator rejected after a ${v.source} pass` : 'operator rejected');
   }
-  const approvals = human.filter((o) => o.action === 'approve' || o.action === 'approve-as-is');
+  const approvals = human.filter((o) => o.action === 'approve' || o.action === 'approve-as-is' || o.action === 'landed');
   let recorded = false;
   let worded = false;
   let overruled = false;

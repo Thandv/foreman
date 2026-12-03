@@ -195,6 +195,17 @@ export function claudeIsolationArgs(): string[] {
   return ['--setting-sources', 'project', '--mcp-config', EMPTY_MCP_CONFIG, '--strict-mcp-config'];
 }
 
+/**
+ * The flags for the owner lane (`ownerCall` and the chat path through the CLI): a one-shot judgement from a
+ * self-contained prompt. The model is offered no tools (`--tools ""`, so nothing is left to disallow), no MCP
+ * server (an empty set, strictly) and no user, project or local settings, so the operator's CLAUDE.md is not read
+ * either. NOT `--bare`, for the same reason as above: OAuth must keep working. `--tools` and `--mcp-config` are
+ * variadic, so each is followed by another flag and none is left last.
+ */
+export function ownerIsolationArgs(): string[] {
+  return ['--tools', '', '--strict-mcp-config', '--mcp-config', EMPTY_MCP_CONFIG, '--setting-sources', ''];
+}
+
 const WRITE_TOOL_RE = /^(Edit|Write|MultiEdit|NotebookEdit)$/;
 
 /** Resolve symlinks as far as the path exists; the rest cannot be a link yet. */

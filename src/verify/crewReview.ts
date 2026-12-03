@@ -515,8 +515,8 @@ const REVIEWER_ROLE_BYTES = 4_000;
  * review standards never reached a review: the prompt carried only the style
  * brief, so whatever a playbook said its senior or architect checks when
  * reviewing was read by nobody. Static per role, so it sits with the style and
- * the prompt cache still hits. The reviewer runs with no tools; the header says
- * so, so a role prompt written for a reviewer that can run things is read as
+ * the prompt cache still hits. The reviewer is offered no tools, no MCP servers and
+ * no user settings or CLAUDE.md; the header says so, so a role prompt written for a reviewer that can run things is read as
  * "reason it through from what is shown". A role's "Report back" is written for
  * a worker's prose report and grades findings critical/important/minor; the
  * reply here is JSON whose issue severity is only blocker or normal (anything
@@ -528,7 +528,7 @@ export function reviewerRoleBlock(pb: Playbook, role: string): string {
   if (!text) return '';
   return (
     `YOUR ROLE (${role}, from the ${pb.id} playbook). You are reviewing, so its reviewing guidance applies. ` +
-    'You have no tools in this review: judge from what this prompt shows you, and say what you could not check. ' +
+    'You have no tools in this review, no MCP servers and no user settings or CLAUDE.md: judge from what this prompt shows you, and say what you could not check. ' +
     'Where it says how to report, the reply contract below decides the shape: findings, their severity and what you ' +
     'could not check go in the critique, and an issue is severity "blocker" (a critical finding) or "normal".\n' +
     boundBrief(text, REVIEWER_ROLE_BYTES, 'reviewer-role')

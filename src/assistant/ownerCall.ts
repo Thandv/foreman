@@ -3,6 +3,7 @@ import { extractJson } from '../models.ts';
 // so this stays an erased edge and ownerCall keeps no runtime dep on queue.ts.
 import type { Store } from '../queue.ts';
 import { spawnStreaming } from '../runners/proc.ts';
+import { ownerIsolationArgs } from '../runners/claudeIsolation.ts';
 import { cloudDown, cloudFallback, localOnly, localOnlyLabel } from '../localOnly.ts';
 import { isAuthFailure, markCloudDown } from '../models.ts';
 import { tierModel, type Tier } from '../roles.ts';
@@ -44,21 +45,6 @@ export interface OwnerCallOptions {
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 
-/**
- * Tools the Owner model may not reach for.
- *
- * Every caller of `ownerCall` — the planner, the gate, a crew reviewer — hands
- * over a self-contained prompt and wants a judgement about what is IN it, not
- * an agent that goes looking for more. Left enabled, the model reaches for Read
- * to open a file the prompt already quoted, the headless session cannot serve
- * it, and the CLI returns `{"is_error":true,"stop_reason":"tool_use"}`. That
- * surfaces as "the owner model could not be reached" and holds the ticket:
- * observed on six of nine gate decisions in one run, with the three that landed
- * being the three where it happened not to reach for anything.
- */
-const DISALLOWED_TOOLS = [
-  'Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Task', 'NotebookEdit',
-];
 /** The CLI is subscription-billed and hosted; it is never a local provider. */
 export const OWNER_PROVIDER = 'claude-cli';
 
@@ -113,23 +99,11 @@ export async function ownerCall(prompt: string, opts: OwnerCallOptions = {}): Pr
     '--output-format', 'json',
     '--model', model,
     '--max-turns', String(Math.max(1, Math.trunc(opts.maxTurns ?? 5))),
-    // No tools. Every caller of this — the planner, the gate, a reviewer —
-    // hands over a self-contained prompt and wants a judgement about what is
-    // IN it, not an agent that goes looking for more.
-    //
-    // Without this the model reaches for Read to open a file the prompt
-    // already quoted, the headless session has no such tool, and the CLI
-    // returns `{"is_error":true,"stop_reason":"tool_use"}` — which reads as
-    // "the owner model could not be reached" and holds the ticket. Observed on
-    // six of nine gate decisions in one run; the three that landed were the
-    // three where it happened not to reach.
-    //
-    // The flag is VARIADIC — space-separated names, not a comma-joined string.
-    // Passing one comma-joined argument makes the CLI exit non-zero with no
-    // JSON at all, which is a worse failure than the one being fixed. It stays
-    // last in argv for the same reason: a variadic flag swallows whatever
-    // follows it.
-    '--disallowed-tools', ...DISALLOWED_TOOLS,
+    // The owner lane is offered no tools, no MCP servers and no user settings
+    // or CLAUDE.md (see ownerIsolationArgs). Every caller — the planner, the
+    // gate, a reviewer — hands over a self-contained prompt and wants a
+    // judgement about what is IN it, not an agent that goes looking for more.
+    ...ownerIsolationArgs(),
   ];
 
   // Own controller so a timeout is distinguishable from the caller's abort.

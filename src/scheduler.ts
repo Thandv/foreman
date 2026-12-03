@@ -2087,9 +2087,10 @@ export class Scheduler {
             // it from spending the whole task deadline on models that time out
             // and leaving the real reviewer nothing — which is how three
             // chapters reached the gate unread.
-            // A council that outlives its share keeps running, and used to
-            // write its verdict anyway — minutes later, over whatever the crew
-            // chain decided. With provisional verdicts that late row could
+            // A council that outlives its share is aborted, and waited for at
+            // most ABANDON_SETTLE_MS (withDeadline). One that ignored the abort
+            // used to write its verdict anyway — minutes later, over whatever
+            // the crew chain decided. With provisional verdicts that late row could
             // also block the gate and trigger a re-check overriding the
             // authoritative reviewer. So once given up on, it writes nothing.
             let gaveUp = false;
