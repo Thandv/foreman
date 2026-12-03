@@ -87,13 +87,15 @@ Attaches your independent review of the ticket's latest run. It writes `<artifac
 A bad `--verdict` or `--tree`, a flag with no value, an unknown task or one with no run is refused: the reason is printed,
 the exit is non-zero, and nothing is written.
 
-`FOREMAN_INDEPENDENT_REVIEW` is `off` by default; `required` holds every landing in a repo until a review is attached
-(see [configuration.md](configuration.md)). Four holds, each naming this command: **H1** the newest verdict is `fix` or
+`FOREMAN_INDEPENDENT_REVIEW` is `off` by default; `required` holds landings made by `approve` (a person or the owner gate)
+on tickets that merge on approve, until a `land` verdict is attached (see [configuration.md](configuration.md)).
+`foreman landed` is not held. Four holds, each naming this command: **H1** the newest verdict is `fix` or
 `reject`; **H2** it names another tree than the one landing, or there is no reviewed tree to compare; **H3** the record is
 missing, not valid, or was changed after it was attached; **H4** none is attached. Only a `land` verdict for the tree being
 landed lifts a hold; `approve --as-is` does not, so attach a `land` verdict for the tree you accept.
 
-It runs in-process, so it needs no daemon, and it is refused inside a worker run (`FOREMAN_RUN_ID` set).
+It runs in-process, so it needs no daemon. It is refused to a worker only because `FOREMAN_RUN_ID` is set: that guards
+against a forgotten review and is not proof of identity.
 
 ### `foreman cancel <taskId> [--note <text>] [--cascade]`
 

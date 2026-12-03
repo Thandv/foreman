@@ -50,7 +50,7 @@ async function reviewed() {
 type F = Awaited<ReturnType<typeof reviewed>>;
 
 const holdOf = (f: F): string | null => hardHumanReason(f.task(), f.run(), reviewHolds(f.store, f.id));
-const attach = (f: F, verdict: string, tree: string = f.tree): void => recordIndependentReview(f.store, f.id, { verdict, tree });
+const attach = (f: F, verdict: string, tree: string = f.tree): void => { recordIndependentReview(f.store, f.id, { verdict, tree }); };
 const rowOf = (f: F) => f.store.artifactsForTask(f.id).filter((a) => a.type === 'independent-review').at(-1)!;
 /** Distinct created_at without sleeping: row i gets time i. */
 const stamp = (f: F): void => {
@@ -152,7 +152,7 @@ test('H3: a record that is a link holds, and is not followed', async () => {
 test('a ticket that does not land (no repo, or no merge on approve) is not held and nothing is read; no run is H4', async () => {
   const f = await reviewed();
   try {
-    const throwing = { artifactsForTask: () => { throw new Error('read'); } } as unknown as Store;
+    const throwing = { get db(): never { throw new Error('read'); } } as unknown as Store;
     assert.equal(independentReviewCheck(throwing, { ...f.task(), repo: null }, f.run(), { acceptTree: null }), null);
     assert.equal(independentReviewCheck(throwing, { ...f.task(), mergeOnApprove: false }, f.run(), { acceptTree: null }), null);
     assert.match(independentReviewCheck(throwing, f.task(), null, { acceptTree: f.tree }) ?? '', /^independent review: required and none attached; /);
@@ -176,6 +176,49 @@ test('a land verdict for the reviewed tree lands; the newest verdict wins either
     const out = await applyApproval(f.store, f.id, { source: 'human' });
     assert.equal(out.merge.merged, true, out.merge.reason);
     assert.notEqual(git(f.dir, 'rev-parse', 'HEAD'), f.head);
+  } finally { await f.done(); }
+});
+
+/** The wall clock stepped back between two attaches: the newer row carries the earlier created_at. */
+const stepBack = (f: F): void => {
+  const [older, newer] = f.store.db.prepare("SELECT id FROM artifacts WHERE task_id = ? AND type = 'independent-review' ORDER BY rowid").all(f.id);
+  const set = f.store.db.prepare('UPDATE artifacts SET created_at = ? WHERE id = ?');
+  set.run(2000, older!['id'] as string);
+  set.run(1000, newer!['id'] as string);
+};
+
+test('a clock step back does not let an older land verdict lift a newer fix', async () => {
+  const f = await reviewed();
+  try {
+    attach(f, 'land'); attach(f, 'fix'); stepBack(f);
+    await assertHeld(f, /^independent review: the independent review says fix; /);
+  } finally { await f.done(); }
+});
+
+test('a clock step back does not let an older fix verdict hold against a newer land', async () => {
+  const f = await reviewed();
+  try {
+    attach(f, 'fix'); attach(f, 'land'); stepBack(f);
+    assert.equal(holdOf(f), null);
+    const out = await applyApproval(f.store, f.id, { source: 'human' });
+    assert.equal(out.merge.merged, true, out.merge.reason);
+  } finally { await f.done(); }
+});
+
+test('an error reading the rows holds the landing and does not throw', async () => {
+  const f = await reviewed();
+  try {
+    attach(f, 'land');
+    const broken = { db: { prepare: () => { throw new Error('database is locked'); } } } as unknown as Store;
+    assert.match(independentReviewCheck(broken, f.task(), f.run(), { acceptTree: null }) ?? '', /^independent review: the record is missing or unreadable; /);
+  } finally { await f.done(); }
+});
+
+test('recordIndependentReview returns the run id and path of the row it added', async () => {
+  const f = await reviewed();
+  try {
+    const out = recordIndependentReview(f.store, f.id, { verdict: 'land', tree: f.tree });
+    assert.deepEqual(out, { runId: rowOf(f).runId, path: rowOf(f).path });
   } finally { await f.done(); }
 });
 
@@ -206,7 +249,7 @@ test('off: a fix verdict does not hold, no event mentions it, and the check read
     const out = await applyApproval(f.store, f.id, { source: 'human' });
     assert.equal(out.merge.merged, true, out.merge.reason);
     assert.equal(f.store.eventsForTask(f.id).some((e) => /independent review/.test(e.message.replace(/^independent-review: .*/, ''))), false);
-    const throwing = { artifactsForTask: () => { throw new Error('read'); } } as unknown as Store;
+    const throwing = { get db(): never { throw new Error('read'); } } as unknown as Store;
     assert.equal(independentReviewCheck(throwing, f.task(), f.run(), { acceptTree: null }), null);
   } finally { await f.done(); }
 });
