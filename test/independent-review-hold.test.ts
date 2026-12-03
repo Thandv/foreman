@@ -237,6 +237,31 @@ test('--as-is: a verdict for the reviewed tree holds a different accepted tree; 
   } finally { await f.done(); }
 });
 
+test('an owner-gate approval is held too, and a tree its caller names is not the one the verdict must match', async () => {
+  const f = await reviewed();
+  try {
+    for (const verdict of ['none', 'other tree']) {
+      if (verdict === 'other tree') attach(f, 'land', WRONG);
+      const out = await applyApproval(f.store, f.id, { source: 'owner-gate', acceptTree: WRONG });
+      assert.equal(out.merge.merged, false, out.merge.reason);
+      assert.match(out.merge.reason, /^independent review: /, verdict);
+      assert.equal(f.task().status, 'awaiting-approval');
+      assert.equal(git(f.dir, 'rev-parse', 'HEAD'), f.head, 'main is unchanged');
+    }
+  } finally { await f.done(); }
+});
+
+test('a ticket closed off the gate (nothing lands) is not held', async () => {
+  const f = await reviewed();
+  try {
+    f.store.setStatus(f.id, 'awaiting-human', 'on the desk');
+    const out = await applyApproval(f.store, f.id, { source: 'human' });
+    assert.doesNotMatch(out.merge.reason, /independent review/);
+    assert.equal(f.task().status, 'done');
+    assert.equal(git(f.dir, 'rev-parse', 'HEAD'), f.head, 'nothing landed');
+  } finally { await f.done(); }
+});
+
 test('off: a fix verdict does not hold, no event mentions it, and the check reads nothing', async () => {
   const f = await reviewed();
   try {
