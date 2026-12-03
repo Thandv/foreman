@@ -996,9 +996,8 @@ async function main(): Promise<number> {
       if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`--tree must be a 40 to 64 digit lowercase hex git tree id\n${usage}`);
       const store = new Store(config.dbPath);
       try {
-        const run = store.latestRun(taskId);
-        recordIndependentReview(store, taskId, { verdict, tree });
-        process.stdout.write(`recorded: independent review ${verdict} for tree ${tree} on run ${run!.id}\n`);
+        const { runId } = recordIndependentReview(store, taskId, { verdict, tree });
+        process.stdout.write(`recorded: independent review ${verdict} for tree ${tree} on run ${runId}\n`);
       } finally {
         store.close();
       }

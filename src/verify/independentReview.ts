@@ -12,7 +12,7 @@ const TREE = /^[0-9a-f]{40,64}$/;
  * Attach a person's independent review of the latest run: `<run>.independent-review.<n>.json` (never overwritten)
  * and an `independent-review` artifact row whose summary carries the file's sha256. Throws, writing nothing, on bad input.
  */
-export function recordIndependentReview(store: Store, taskId: string, r: { verdict: string; tree: string }): void {
+export function recordIndependentReview(store: Store, taskId: string, r: { verdict: string; tree: string }): { runId: string; path: string } {
   const run = store.latestRun(taskId);
   if (!run) throw new Error(`task ${taskId} has no run to review`);
   if (!VERDICTS.includes(r.verdict)) throw new Error(`verdict must be land, fix or reject, not '${r.verdict}'`);
@@ -38,7 +38,7 @@ export function recordIndependentReview(store: Store, taskId: string, r: { verdi
     fs.rmSync(tmp, { force: true });
     const hex = createHash('sha256').update(body).digest('hex');
     store.addArtifact({ runId: run.id, taskId, type: 'independent-review', path: file, summary: `independent review: ${r.verdict} for tree ${r.tree}; record sha256 ${hex}` });
-    return;
+    return { runId: run.id, path: file };
   }
 }
 
@@ -52,7 +52,10 @@ export function independentReviewCheck(store: Store, task: Task, run: Run | null
   if (mode !== 'required') return ask(`FOREMAN_INDEPENDENT_REVIEW is '${mode}', not 'off' or 'required'`);
   if (!run) return ask('required and none attached');
   try {
-    const row = store.artifactsForTask(task.id).filter((a) => a.type === 'independent-review' && a.runId === run.id).at(-1);
+    // Newest by insertion order: created_at is wall clock, and a clock that steps back must not revive an older verdict.
+    const row = store.db
+      .prepare("SELECT path, summary FROM artifacts WHERE task_id = ? AND run_id = ? AND type = 'independent-review' ORDER BY rowid DESC LIMIT 1")
+      .get(task.id, run.id) as { path: string; summary: string | null } | undefined;
     if (!row) return ask('required and none attached');
     const m = /record sha256 ([0-9a-f]{64})$/.exec(row.summary ?? '');
     if (!match) return ask('there is no reviewed tree to compare against');
