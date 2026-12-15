@@ -5,9 +5,8 @@
 // with the seconds the burners ran, so a shed round never reads as a loaded pass.
 //
 //   node scripts/verify-under-load.ts [burners=4] [rounds=2]
-import type { ChildProcess } from 'node:child_process';
 import os from 'node:os';
-import { killGroup, spawnGroup } from './process-group.ts';
+import { createLoadControl } from './load-control.ts';
 
 const MAX_BURNERS = 4;
 const LOAD_STOP = 16;
@@ -16,27 +15,18 @@ const LOAD_START = 6;
 const burners = Math.max(0, Math.min(MAX_BURNERS, Number(process.argv[2] ?? MAX_BURNERS) || 0));
 const rounds = Math.max(1, Math.min(5, Number(process.argv[3] ?? 2) || 2));
 
-const running: ChildProcess[] = [];
-let child: ChildProcess | null = null;
-let stopped = false;
+const ctl = createLoadControl(
+  { cmd: 'nice', args: ['-n', '15', 'sh', '-c', 'while :; do :; done'] },
+  { cmd: 'bash', args: ['scripts/verify.sh'] },
+);
+const { running, killBurners } = ctl;
 let shedAt: number | null = null;
 
 const load = (): string => os.loadavg()[0]!.toFixed(1);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function killBurners(): void {
-  for (const b of running) killGroup(b);
-  running.length = 0;
-}
-function stop(why: string): void {
-  if (stopped) return;
-  stopped = true;
-  console.log(`verify-under-load: STOP (${why})`);
-  killBurners();
-  if (child) killGroup(child, 'SIGTERM');
-}
 process.on('exit', killBurners);
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(sig, () => { stop(sig); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(sig, () => { ctl.stop(sig); });
 
 const watch = setInterval(() => {
   // The suite alone can take the load average over the stop on a shared machine: the burners go, verify is left to finish.
@@ -49,28 +39,28 @@ const watch = setInterval(() => {
 
 /** Wait for the load to settle, then start the burners. False when it did not settle: that round is unloaded. */
 async function startBurners(): Promise<boolean> {
-  for (let waited = 0; os.loadavg()[0]! > LOAD_START && waited < 900 && !stopped; waited += 5) await sleep(5_000);
-  if (os.loadavg()[0]! > LOAD_START || stopped) return false;
-  for (let i = 0; i < burners; i++) running.push(spawnGroup('nice', ['-n', '15', 'sh', '-c', 'while :; do :; done'], { stdio: 'ignore' }));
+  for (let waited = 0; os.loadavg()[0]! > LOAD_START && waited < 900 && !ctl.stopped; waited += 5) await sleep(5_000);
+  if (os.loadavg()[0]! > LOAD_START || ctl.stopped) return false;
+  ctl.spawnBurners(burners);
   return burners > 0;
 }
 
 console.log(`verify-under-load: up to ${burners} burner(s) under nice -n 15, ${rounds} round(s), burners start under load ${LOAD_START}, shed above ${LOAD_STOP}`);
 const summary: string[] = [];
 let status = 0;
-for (let round = 1; round <= rounds && !stopped; round++) {
+for (let round = 1; round <= rounds && !ctl.stopped; round++) {
   shedAt = null;
   const started = await startBurners();
   const t0 = Date.now();
   const out: string[] = [];
   const code = await new Promise<number>((resolve) => {
-    child = spawnGroup('bash', ['scripts/verify.sh'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = ctl.spawnVerify({ stdio: ['ignore', 'pipe', 'pipe'] });
     const keep = (c: Buffer): void => { out.push(...c.toString().split('\n')); if (out.length > 400) out.splice(0, out.length - 400); };
     child.stdout!.on('data', keep);
     child.stderr!.on('data', keep);
     child.on('close', (c) => resolve(c ?? 1));
   });
-  child = null;
+  ctl.clearVerify();
   const end = Date.now();
   const loadedFor = started ? Math.round(((shedAt ?? end) - t0) / 1000) : 0;
   const total = Math.round((end - t0) / 1000);
@@ -84,6 +74,6 @@ for (let round = 1; round <= rounds && !stopped; round++) {
 }
 clearInterval(watch);
 killBurners();
-console.log(`verify-under-load: ${stopped ? 'stopped early' : status === 0 ? 'every round passed' : 'a round failed'}`);
+console.log(`verify-under-load: ${ctl.stopped ? 'stopped early' : status === 0 ? 'every round passed' : 'a round failed'}`);
 for (const l of summary) console.log(`  ${l}`);
-process.exit(stopped ? 3 : status);
+process.exit(ctl.stopped ? 3 : status);
