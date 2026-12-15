@@ -42,3 +42,46 @@ test('killGroup on a child that never started, or that is already gone, does not
   await new Promise((r) => done.once('close', r));
   killGroup(done);
 });
+
+/** Replace process.kill for one call of `fn`, recording every (pid, signal) it is asked for. */
+function withKill<T>(impl: (pid: number) => true, fn: () => T): { calls: Array<[number, unknown]>; result: T } {
+  const calls: Array<[number, unknown]> = [];
+  const real = process.kill;
+  process.kill = ((pid: number, sig?: string | number) => {
+    calls.push([pid, sig]);
+    return impl(pid);
+  }) as typeof process.kill;
+  try {
+    return { calls, result: fn() };
+  } finally {
+    process.kill = real;
+  }
+}
+const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+
+test('killGroup does not signal the group of a leader that has already exited (its pgid may be reused)', async () => {
+  const done = spawnGroup('true', [], { stdio: 'ignore' });
+  await new Promise((r) => done.once('close', r));
+  const { calls } = withKill(() => true, () => killGroup(done));
+  assert.deepEqual(calls, []);
+});
+
+test('killGroup treats ESRCH as already gone and does not throw', async () => {
+  const { leader } = await leaderWithGrandchild();
+  try {
+    const { calls } = withKill(() => { throw errno('ESRCH'); }, () => killGroup(leader));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]![0], -leader.pid!);
+  } finally {
+    killGroup(leader);
+  }
+});
+
+test('killGroup surfaces an error other than ESRCH, such as EPERM', async () => {
+  const { leader } = await leaderWithGrandchild();
+  try {
+    assert.throws(() => withKill(() => { throw errno('EPERM'); }, () => killGroup(leader)), { code: 'EPERM' });
+  } finally {
+    killGroup(leader);
+  }
+});

@@ -74,6 +74,44 @@ test('stop() ends every burner and the verify child, and what each of them start
   }
 });
 
+test('stop() logs a kill error other than ESRCH, and still stops the remaining burners and the verify child', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'load-control-'));
+  const bfile = path.join(dir, 'burners');
+  const vfile = path.join(dir, 'verify');
+  const logs: string[] = [];
+  const ctl = createLoadControl(standIn(bfile), standIn(vfile), (l) => logs.push(l));
+  const real = process.kill;
+  let first = 0; // the first burner's negated pgid, once known
+  try {
+    ctl.spawnBurners(2);
+    ctl.spawnVerify({ stdio: 'ignore' });
+    const pids = [...(await pidsFrom(bfile, 2)), ...(await pidsFrom(vfile, 1))];
+    first = -ctl.running[0]!.pid!;
+    process.kill = ((pid: number, sig?: string | number) => {
+      if (pid === first) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      return real(pid, sig);
+    }) as typeof process.kill;
+    ctl.stop('test');
+    process.kill = real;
+    assert.equal(logs.length, 2);
+    assert.match(logs[1]!, /EPERM/);
+    real(first, 'SIGKILL'); // the stub kept the first burner's group alive; end it here
+    assert.equal(await allGone(pids), true, 'every other stand-in is gone too');
+  } finally {
+    process.kill = real;
+    ctl.stop('cleanup');
+    // The stub kept the first group alive and stop() already emptied `running`, so end it here even if an assertion failed.
+    if (first < 0) {
+      try {
+        real(first, 'SIGKILL');
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('stop() with no verify child running still ends the burners and their grandchildren', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'load-control-'));
   const bfile = path.join(dir, 'burners');
