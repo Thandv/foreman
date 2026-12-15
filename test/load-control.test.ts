@@ -36,6 +36,20 @@ async function allGone(pids: number[]): Promise<boolean> {
   return !pids.some(alive);
 }
 
+/** Cleanup that holds whatever the outcome: SIGKILL every recorded pid that is still alive. */
+function reap(...files: string[]): void {
+  for (const f of files) {
+    if (!fs.existsSync(f)) continue;
+    for (const pid of fs.readFileSync(f, 'utf8').split(/\s+/).map(Number)) {
+      if (Number.isInteger(pid) && pid > 0 && alive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+    }
+  }
+}
+
 test('stop() ends every burner and the verify child, and what each of them started', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'load-control-'));
   const bfile = path.join(dir, 'burners');
@@ -55,6 +69,7 @@ test('stop() ends every burner and the verify child, and what each of them start
     assert.deepEqual(logs, ['verify-under-load: STOP (test)']);
   } finally {
     ctl.stop('cleanup');
+    reap(bfile, vfile);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -70,6 +85,7 @@ test('stop() with no verify child running still ends the burners and their grand
     assert.equal(await allGone(pids), true);
   } finally {
     ctl.stop('cleanup');
+    reap(bfile);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
