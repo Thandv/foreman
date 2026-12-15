@@ -1906,9 +1906,12 @@ test('FIX5: a diff artifact that is not git\'s plain patch (colour forced throug
 
     // A header line too long to be one is refused, and quickly: the header patterns are quadratic on it.
     const long = record(`diff --git a/docs/a.md b/docs/a.md\n--- "${'\\"'.repeat(60_000)}\n`);
-    const t0 = Date.now();
+    // CPU time, not the wall clock: load stretches the latter and not the work. Same bound as before.
+    const c0 = process.cpuUsage();
     assert.equal(reviewHolds(store, long.task.id).changed, null);
-    assert.ok(Date.now() - t0 < 2_000, `read in ${Date.now() - t0}ms`);
+    const used = process.cpuUsage(c0);
+    const cpuMs = (used.user + used.system) / 1e3;
+    assert.ok(cpuMs < 2_000, `read in ${cpuMs.toFixed(0)}ms of CPU`);
   } finally {
     store.close();
     for (const p of made) fs.rmSync(p, { force: true });
