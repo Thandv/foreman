@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sandboxSummary } from './security/sandbox.ts';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.ts';
 import { rowToDecision } from './db.ts';
@@ -1175,6 +1176,8 @@ export function createServer(store: Store, scheduler: Scheduler): http.Server {
         mode: modeSummary(),
         // The daemon's own FOREMAN_SKILLS_DIR, which a shell running `foreman doctor` need not share.
         skills: skillsSummary(),
+        // Likewise its FOREMAN_SANDBOX and token file.
+        sandbox: await sandboxSummary(),
         memory: doctorMemoryNote(await readMemory(), largestSpec ? { name: largestSpec.model, sizeGb: largest } : null, resident),
         tiers: {
           owner: tierModel('owner'),

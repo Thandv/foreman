@@ -29,10 +29,12 @@ unapproved:
 These are documented in [docs/security.md](docs/security.md) and [docs/limitations.md](docs/limitations.md) and are known; a report that only restates them is out of scope,
 but a way to make them worse than described is in scope.
 
-- **The `claude-code` and `codex-cli` workers themselves are not sandboxed yet.** A worker session
+- **The `claude-code` worker is sandboxed only with `FOREMAN_SANDBOX=all`, the `codex-cli` worker never.** An unsandboxed worker session
   runs as you, with your files and the daemon's API in reach. Only test commands, playbook checks,
-  `shell` tickets, the `api` runner's shell and tool calls, the post-merge check and a worker's own
-  suite run (`src/verify/testSlot.ts`) run under the sandbox. `FOREMAN_SANDBOX=all` currently behaves as `tests`.
+  `shell` tickets, the `api` runner's shell and tool calls, the post-merge check and what a
+  `claude-code` worker runs through the slot wrapper (`src/verify/testSlot.ts`: its tests, typecheck
+  and project scripts) run under the sandbox by default. With `all`, worker code can still read its own token and
+  reach any host on port 443 ([The worker sandbox](docs/security.md#the-worker-sandbox-foreman_sandboxall)).
 - The HTTP API has **no authentication**. It binds to loopback only unless
   `FOREMAN_ALLOW_REMOTE=1` is set; it is a local tool. The approve and `landed` endpoints take no
   proof of who is calling, so anything that can reach the port can approve a task or mark it landed.

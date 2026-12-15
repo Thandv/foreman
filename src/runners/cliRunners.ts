@@ -10,7 +10,9 @@ import { modelForTask, tierForTask, tierMaxTurns } from '../roles.ts';
 import { cloudDown, cloudFallback, localOnly, localOnlyLabel } from '../localOnly.ts';
 import { config } from '../config.ts';
 import { testTimeoutMs } from '../verify/tests.ts';
-import { RUN_ID_ENV, WORKER_TEST_CMD_ENV } from '../verify/testSlot.ts';
+import { RUN_ID_ENV, SUITE_COMMANDS, WORKER_TEST_CMD_ENV } from '../verify/testSlot.ts';
+import { SandboxError, sandboxMode } from '../security/sandbox.ts';
+import { sandboxedPreflight, sandboxedWorker, type SandboxedWorker } from './workerSandbox.ts';
 import { claudeIsolationArgs, claudeWorkerEnv, outOfJailWrite } from './claudeIsolation.ts';
 
 const exec = promisify(execFile);
@@ -176,6 +178,8 @@ export function boundSummary(text: string): string {
 
 function makeCliRunner(spec: CliSpec): Runner {
   const bin = (): string => process.env[spec.binEnv] ?? spec.defaultBin;
+  // Only the claude-code worker has a sandbox profile. Read on each call; an unknown switch value throws.
+  const sandboxed = (): boolean => spec.id === 'claude-code' && sandboxMode() === 'all';
   return {
     id: spec.id,
     takesBrief: true,
@@ -195,6 +199,17 @@ function makeCliRunner(spec: CliSpec): Runner {
         return `the Claude CLI is unreachable (${cloudDown()}); claude-code tickets wait in the queue until it is back`;
       }
       const binPath = bin();
+      try {
+        if (sandboxed()) {
+          // Every time, unlike the memo below: the token file is the owner's to add and remove.
+          await sandboxedPreflight(binPath, spec.env?.(task) ?? {});
+          return null;
+        }
+      } catch (e) {
+        swallowed('cli', 'preflight', e);
+        if (e instanceof SandboxError) return e.message;
+        return `${spec.id} CLI not runnable as '${binPath}' inside the worker sandbox — install it where the sandbox can read it, or name its tree in FOREMAN_SANDBOX_RO`;
+      }
       const provenAt = preflightOk.get(binPath);
       if (provenAt !== undefined && Date.now() - provenAt < PREFLIGHT_TTL_MS) return null;
       try {
@@ -222,17 +237,30 @@ function makeCliRunner(spec: CliSpec): Runner {
 
       const args = spec.buildArgs(ctx.task.prompt, extra, ctx.task, opts);
       const startedAt = Date.now();
-      const code = await spawnStreaming(bin(), args, {
-        cwd: ctx.dir,
-        signal: AbortSignal.any([ctx.signal, tripwire.signal]),
-        env: { ...spec.env?.(ctx.task), ...workerEnv(ctx.task, ctx.runId) },
-        replaceEnv: spec.env !== undefined,
-        onSpawn: (pid) => ctx.child(pid),
-        onLine: (line, stream) => {
-          handleCliLine(spec, ctx, state, line, stream);
-          if (state.jailBreach !== null && !tripwire.signal.aborted) tripwire.abort();
-        },
-      });
+      const signal = AbortSignal.any([ctx.signal, tripwire.signal]);
+      const env = { ...spec.env?.(ctx.task), ...workerEnv(ctx.task, ctx.runId) };
+      // FOREMAN_SANDBOX=all: sandboxed or not at all. The slot commands it left running end with it (close).
+      let box: SandboxedWorker | null = null;
+      if (sandboxed()) {
+        const testCmd = ctx.task.testCmd?.trim() || null;
+        box = await sandboxedWorker(bin(), args, env, { runId: ctx.runId, jail: ctx.dir, testCmd, signal, queued: ctx.slotQueued });
+      }
+      let code: number;
+      try {
+        code = await spawnStreaming(box?.cmd ?? bin(), box?.args ?? args, {
+          cwd: ctx.dir,
+          signal,
+          env: box?.env ?? env,
+          replaceEnv: spec.env !== undefined,
+          onSpawn: (pid) => ctx.child(pid),
+          onLine: (line, stream) => {
+            handleCliLine(spec, ctx, state, box ? box.redact(line) : line, stream);
+            if (state.jailBreach !== null && !tripwire.signal.aborted) tripwire.abort();
+          },
+        });
+      } finally {
+        await box?.close();
+      }
 
       ctx.child(null);
       ctx.progress(1);
@@ -261,19 +289,36 @@ function makeCliRunner(spec: CliSpec): Runner {
 
 /**
  * The shell commands a headless Claude Code worker may run without a human to
- * approve them.
+ * approve them: the slot wrapper, nothing else.
  *
  * `acceptEdits` alone lets the worker write files but refuses every Bash call
  * as "requires approval" — and nobody can approve in a headless session. On
  * an earlier epic every worker wrote its code without once running its own
  * tests, and one hand-wrote "NOT CAPTURED" fixtures because it could not run
- * tsc at all. The test stage already executes the code the worker wrote, so
- * letting the worker run that same suite (and typecheck, and read git) grants
- * nothing the pipeline did not already do; arbitrary interpreters stay gated.
- * The FULL suite runs only through the slot wrapper (testSlot.ts), so it counts
- * against FOREMAN_MAX_VERIFIES like the gate's own runs; see workerShellDenylist.
- * `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the list (`;`-separated), `none`
- * turns it off.
+ * tsc at all. So the worker runs its tests, its typecheck and its project's
+ * scripts, but only through the wrapper (testSlot.ts), which runs them under
+ * the OS sandbox the gate's test stage uses. They used to be allowed directly
+ * (`npm run`, `node --test`, `npx tsc`), and the worker itself is not
+ * sandboxed: it writes the script, the test file, the .npmrc or the
+ * node_modules/.bin entry those commands execute, so each was any command at
+ * all, run as the operator. Workers did that, told to by their brief: chmod,
+ * rm -rf and a game engine's import, as package.json scripts run with
+ * `npm run`. A targeted run takes no slot there; the FULL suite takes one, so
+ * it counts against FOREMAN_MAX_VERIFIES like the gate's own runs (see
+ * workerShellDenylist).
+ *
+ * No git rule. A `Bash(git log:*)` rule approves every argument, and git run
+ * outside the sandbox is no more read-only than npm: `--output=<path>` writes
+ * any file, and a config the jail's code wrote (core.fsmonitor, diff.external)
+ * runs a command — observed, through a .git file a suite repointed. Without a
+ * rule the CLI's own read-only check decides each git call: it approves
+ * status/diff/log/show/branch/grep with the flags it knows (not --output,
+ * --ext-diff, --textconv) and not in a repository whose .git it cannot trust.
+ * Runs show workers' git calls passing that check (git branch, grep, ls-files
+ * had no rule), and no long flag workers used on status/diff/log/show is
+ * outside it. The tests sandbox keeps the jail's .git and .claude unwritable
+ * (profile-tests.sb). `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the list
+ * (`;`-separated), `none` turns it off.
  */
 export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
   const raw = process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
@@ -283,8 +328,6 @@ export function workerShellAllowlist(task: Pick<Task, 'testCmd'> & Partial<Pick<
   }
   const list = [
     `Bash(${testSlotCommand()}:*)`,
-    'Bash(npm run:*)', 'Bash(npx tsc:*)', 'Bash(node --test:*)',
-    'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)',
     ...workerWebTools(task),
   ];
   return ['--allowedTools', ...list];
@@ -349,15 +392,18 @@ export function testSlotCommand(): string {
 }
 
 /**
- * Full-suite commands the worker must NOT run directly: run there, they are
- * outside the verify cap (a worker's `npm run verify` ran beside two gate
- * verifies under a cap of 2). Deny beats allow in the CLI, so `npm run <other>`
- * stays open while these go through the wrapper. Only these: the ticket's own
- * test command is often a cheap gate (`npx tsc --noEmit`, a book ticket's
- * `bash scripts/gate.sh Chapters/X.md`), and denying it sent every such check
- * through the suite queue. A ticket command that is one of these is already
- * covered by its prefix. `FOREMAN_CLAUDE_DISALLOWED_TOOLS` replaces the list
- * (`;`-separated), `none` turns it off.
+ * Full-suite commands the worker must NOT run directly (testSlot.ts
+ * SUITE_COMMANDS): run there, they are outside the verify cap (a worker's
+ * `npm run verify` ran beside two gate verifies under a cap of 2). The default
+ * allow list grants no npm command at all; deny beats allow in the CLI, so
+ * these stay refused when an allow rule from elsewhere (the repo's own
+ * `.claude/settings.json`, FOREMAN_CLAUDE_ALLOWED_TOOLS) would let them run.
+ * Only these: the ticket's own test command is often a cheap gate
+ * (`npx tsc --noEmit`, a book ticket's `bash scripts/gate.sh Chapters/X.md`),
+ * and denying it sent every such check through the suite queue. A ticket
+ * command that is one of these is already covered by its prefix.
+ * `FOREMAN_CLAUDE_DISALLOWED_TOOLS` replaces the list (`;`-separated), `none`
+ * turns it off.
  */
 export function workerShellDenylist(task: Pick<Task, 'testCmd'> & Partial<Pick<Task, 'playbook' | 'sensitivity'>>): string[] {
   const raw = process.env['FOREMAN_CLAUDE_DISALLOWED_TOOLS'];
@@ -378,7 +424,7 @@ export function workerShellDenylist(task: Pick<Task, 'testCmd'> & Partial<Pick<T
       ? ['WebFetch']
       : CLI_PREAPPROVED_FETCH_HOSTS.filter((h) => !fetchHosts.has(h)).map((h) => `WebFetch(domain:${h})`)),
   ];
-  return ['--disallowedTools', 'Bash(npm test:*)', 'Bash(npm t:*)', 'Bash(npm run test:*)', 'Bash(npm run verify:*)', ...noWeb];
+  return ['--disallowedTools', ...SUITE_COMMANDS.map((c) => `Bash(${c}:*)`), ...noWeb];
 }
 
 /**

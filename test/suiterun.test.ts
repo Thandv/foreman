@@ -131,6 +131,8 @@ function wrapper(
     TMPDIR: s.tmp,
   };
   delete env['FOREMAN_RUN_ID'];
+  // A worker's session is not inside node:test: a `node --test` the wrapper runs would otherwise skip its files.
+  delete env['NODE_TEST_CONTEXT'];
   if (opts.runId) env['FOREMAN_RUN_ID'] = opts.runId;
   const child = spawn(process.execPath, [...(opts.nodeArgs ?? []), WRAPPER, ...(opts.args ?? [])], { cwd: s.work, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -178,20 +180,28 @@ test('the brief tells a worker to run the suite once, alone, at the end, and to 
   delete process.env['FOREMAN_CLAUDE_DISALLOWED_TOOLS'];
   const added =
     'Run the full suite through the wrapper ONCE, alone, at the end — never start two suite runs at once; while ' +
-    'iterating use `node --test <one file>`. The wrapper saves the full output to a file and prints its path on its ' +
-    'last line: to see more of a run, read that file (or run the wrapper with `--saved`), do not run the suite again. ';
+    'iterating run one test file through it (`-- node --test <file>`). The wrapper saves the full output to a file and ' +
+    'prints its path on its last line: to see more of a run, read that file (or run the wrapper with `--saved`), do ' +
+    'not run the suite again. ';
   const wrapperCmd = testSlotCommand();
-  // The brief as it was before the sentence, to the byte.
+  // The whole brief, to the byte, with the sentence in its place.
   const before =
-    '\n---\nSHELL: this session is headless and nobody can approve a command. These run without ' +
-    `approval: ${wrapperCmd}, npm run, npx tsc, node --test, git status, git diff, git log, git show (plus read-only inspection). Anything else — a bare interpreter, compiler or ` +
-    'script — is refused. To run another tool, add a script to package.json and run it with ' +
-    '`npm run <script>`; that script is part of your diff and is reviewed. ' +
+    '\n---\nSHELL: this session is headless and nobody can approve a command. ' +
+    'Your tools are Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop; Monitor and TaskStop watch and stop a ' +
+    'command you started with run_in_background (a long targeted run, never the full suite). These run without ' +
+    `approval: ${wrapperCmd}, plus what the CLI itself judges read-only (ls, grep, git status/diff/log/show with ` +
+    'ordinary flags). Anything else — a bare interpreter, compiler or ' +
+    'script — is refused. Never add a manifest, script, wrapper or config the ticket did not ask for (a package.json, ' +
+    'Makefile, .npmrc, shell script or settings file) to run something this list refuses: list each check you could ' +
+    'not run in your final report as `(operator) <exact command>`, and the operator runs it at the gate. ' +
+    'Everything that runs project code goes through the wrapper, which runs it the way the gate runs its tests. ' +
+    `A targeted command runs at once after \`--\`: \`${wrapperCmd} -- node --test <file>\`, or \`-- npx tsc --noEmit\`, ` +
+    '`-- npm run <script>`. ' +
     `Run the FULL test suite only as \`${wrapperCmd}\` (it waits for a shared test slot, runs this ticket's ` +
-    'test command and exits with its result; append `-- npm run <script>` for another suite script). Run it in the ' +
+    'test command and exits with its result). Run it in the ' +
     'FOREGROUND with the longest Bash timeout: never with run_in_background, and never end your turn while a test ' +
-    'run is still going. A single targeted test file may be run directly with `node --test <file>`. ' +
-    'These are refused when run directly — use the wrapper: npm test, npm t, npm run test, npm run verify. ' +
+    'run is still going. ' +
+    'After `--` these are full suites too and wait for a slot the same way: npm test, npm t, npm run test, npm run verify. ' +
     '<ADDED>' +
     'Run the suite yourself before you finish and report its result. ' +
     'Acceptance items only a person can check (live in a browser or app, visual, ' +
@@ -203,7 +213,8 @@ test('the brief tells a worker to run the suite once, alone, at the end, and to 
   process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'] = 'Bash(make:*)';
   try {
     const noWrapper = shellBrief({ runner: 'claude-code', testCmd: 'npm test' });
-    assert.doesNotMatch(noWrapper, /wrapper/);
+    assert.ok(!noWrapper.includes(wrapperCmd), noWrapper);
+    assert.doesNotMatch(noWrapper, /through the wrapper|FULL test suite/);
     assert.match(noWrapper, /Run the test command yourself, in the foreground, before you finish\. /);
     process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'] = 'none';
     assert.equal(shellBrief({ runner: 'claude-code', testCmd: 'npm test' }), '');
@@ -323,6 +334,62 @@ test('a wrapper that died does not block the next one for the same run; differen
       assert.deepEqual(verifySlotStats(), { active: 4, waiting: 0 });
       s.go();
       assert.deepEqual(await Promise.all([next, other, anon1, anon2].map((w) => exitOf(w, 'a wrapper'))), [0, 0, 0, 0]);
+    } finally {
+      await cleanup(d, s);
+    }
+  }));
+
+test('a targeted command (-- npm run <script>) runs at once while every slot is held, prints its output and saves nothing; a full suite after -- still queues', { timeout: 300_000 }, () =>
+  withCap('1', async () => {
+    const d = await daemon();
+    const s = scratch();
+    const held = await acquireVerifySlot();
+    const prevWait = process.env['FOREMAN_SLOT_WAIT_MS'];
+    // Short, so a wrapper that queues comes back (3) instead of waiting out the default 10 minutes.
+    process.env['FOREMAN_SLOT_WAIT_MS'] = '1500';
+    try {
+      fs.writeFileSync(path.join(s.work, 'package.json'), JSON.stringify({ private: true, scripts: { hello: 'node -e "console.log(\'TARGETED-RAN\')"' } }));
+      assert.deepEqual(verifySlotStats(), { active: 1, waiting: 0 }, 'the only slot is taken');
+      const t = wrapper(s, d.port, 'npm test', { runId: 'r_targeted', args: ['--', 'npm', 'run', 'hello'] });
+      assert.equal(await exitOf(t, 'the targeted run'), 0, t.stderr());
+      assert.match(t.stdout(), /^TARGETED-RAN$/m, 'its output, as it came');
+      assert.match(t.stderr(), /testSlot: running npm run hello now \(a targeted run: no test slot, output not saved\)/);
+      assert.doesNotMatch(t.stderr(), /waiting for a test slot|slot held|wait exceeded/);
+      assert.deepEqual(verifySlotStats(), { active: 1, waiting: 0 }, 'it never queued');
+      assert.deepEqual(fs.existsSync(s.outDir) ? savedOutputs(s.outDir, 'r_targeted') : [], [], 'nothing saved');
+      assert.equal(readWorkerSuite(s.outDir, 'r_targeted', null).status, 'none', "not recorded as the worker's suite");
+      // Each argument stays one word: a name pattern with a space and a `|` selects what it says, as run directly.
+      fs.writeFileSync(path.join(s.work, 'names.test.mjs'), "import test from 'node:test';\nfor (const n of ['alpha beta', 'alpha gamma', 'zeta']) test(n, () => {});\n");
+      const named = wrapper(s, d.port, 'npm test', { runId: 'r_named', args: ['--', 'node', '--test', '--test-name-pattern=alpha beta|zeta', 'names.test.mjs'] });
+      assert.equal(await exitOf(named, 'the name-pattern run'), 0, named.stderr());
+      assert.match(named.stdout(), /^ℹ tests 2$/m, `two of the three tests ran:\n${named.stdout()}`);
+      assert.match(named.stdout(), /alpha beta/);
+      assert.doesNotMatch(named.stdout(), /alpha gamma/);
+      // A full-suite form after -- is not targeted: it waits for the slot like the suite (here it gives up, never run).
+      const suite = wrapper(s, d.port, 'npm test', { runId: 'r_suiteform', args: ['--', 'npm', 'run', 'verify'] });
+      assert.equal(await exitOf(suite, 'the full-suite form'), 3, suite.stderr());
+      assert.match(suite.stderr(), /testSlot: slot wait exceeded .* npm run verify was NOT run/);
+    } finally {
+      if (prevWait === undefined) delete process.env['FOREMAN_SLOT_WAIT_MS'];
+      else process.env['FOREMAN_SLOT_WAIT_MS'] = prevWait;
+      held.release();
+      await cleanup(d, s);
+    }
+  }));
+
+test('with no test command the wrapper runs nothing, says there is no suite, and says a check it cannot run is reported, never made', { timeout: 300_000 }, () =>
+  withCap('2', async () => {
+    const d = await daemon();
+    const s = scratch();
+    try {
+      // The jail holds a README only: no ticket command, and nothing to detect.
+      const w = wrapper(s, d.port, '', { runId: 'r_nocmd' });
+      assert.equal(await exitOf(w, 'the wrapper'), 2, w.stderr());
+      assert.match(w.stderr(), /^testSlot: no test command for this directory \(the ticket names none and none was detected\), so there is no suite to run\./m);
+      assert.match(w.stderr(), /A targeted command still runs after -- \(node --test <file>, npx tsc, npm run <script>\)\./);
+      assert.match(w.stderr(), /Do not add a manifest or script to make one: report each check you could not run as an \(operator\) check with its exact command$/m);
+      assert.equal(w.stdout(), '');
+      assert.deepEqual(verifySlotStats(), { active: 0, waiting: 0 }, 'no slot asked for');
     } finally {
       await cleanup(d, s);
     }

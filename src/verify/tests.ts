@@ -278,8 +278,8 @@ export function isolatedHome(): { dir: string; tmp: string; dirs: string[]; env:
   return privateHome();
 }
 
-/** isolatedHome without the opt-out: a sandboxed command always gets its own HOME and TMPDIR. */
-function privateHome(): { dir: string; tmp: string; dirs: string[]; env: Record<string, string> } {
+/** isolatedHome without the opt-out: a sandboxed command (and a sandboxed worker) always gets its own HOME and TMPDIR. */
+export function privateHome(): { dir: string; tmp: string; dirs: string[]; env: Record<string, string> } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-home-'));
   const realGitconfig = path.join(process.env['HOME'] ?? os.homedir(), '.gitconfig');
   try {
