@@ -86,10 +86,12 @@ interface Stub {
   invocations(): string[][];
   prompt(i: number): string;
   count(): number;
+  /** Let a stub started with `hold` answer. */
+  release(): void;
 }
 
-/** The claude CLI stand-in from the crew tests, plus an optional stall. */
-function stubClaude(bodies: string[], opts: { sleep?: string; exitCode?: number } = {}): Stub {
+/** The claude CLI stand-in from the crew tests, plus an optional stall (`sleep`) or a stall until `release()` (`hold`). */
+function stubClaude(bodies: string[], opts: { sleep?: string; hold?: boolean; exitCode?: number } = {}): Stub {
   const dir = scratchDir('foreman-gate-cli-');
   const bin = path.join(dir, 'claude');
   const logFile = path.join(dir, 'argv.log');
@@ -102,6 +104,7 @@ function stubClaude(bodies: string[], opts: { sleep?: string; exitCode?: number 
       `for a in "$@"; do printf '%s\\n' "$a" >> "${logFile}"; done\n` +
       `printf '<<<END>>>\\n' >> "${logFile}"\n` +
       (opts.sleep ? `sleep ${opts.sleep}\n` : '') +
+      (opts.hold ? `while [ ! -f "${dir}/release" ]; do [ -d "${dir}" ] || exit 1; sleep 0.05; done\n` : '') +
       `n=0\n[ -f "${countFile}" ] && n=$(cat "${countFile}")\n` +
       `printf '%s' "$((n+1))" > "${countFile}"\n` +
       `if [ -f "${dir}/body.$n" ]; then cat "${dir}/body.$n"; else cat "${dir}/body.last"; fi\n` +
@@ -114,7 +117,10 @@ function stubClaude(bodies: string[], opts: { sleep?: string; exitCode?: number 
       .split('<<<END>>>\n')
       .filter((chunk) => chunk.trim())
       .map((chunk) => chunk.split('\n').filter(Boolean));
-  return { dir, invocations, prompt: (i) => (invocations()[i] ?? []).join('\n'), count: () => invocations().length };
+  return {
+    dir, invocations, prompt: (i) => (invocations()[i] ?? []).join('\n'), count: () => invocations().length,
+    release: () => fs.writeFileSync(path.join(dir, 'release'), ''),
+  };
 }
 
 function cleanup(dirs: string[]): void {
@@ -555,16 +561,22 @@ test('a ticket a human decided while the owner was thinking is never re-decided'
 
 test('the scheduler fires the gate once per park, off the tick, and never twice', async () => {
   const pbDir = withPlaybooks({ 'auto.md': AUTO });
-  const stub = stubClaude([gateReply('approve', 'green and in scope')], { sleep: '0.5' });
+  const stub = stubClaude([gateReply('approve', 'green and in scope')], { hold: true });
   const store = new Store(':memory:');
   const sched = new Scheduler(store, { tickMs: 5, maxWorkers: 1, verifyEnabled: false });
   try {
     const { task } = parked(store);
-    const startedAt = Date.now();
-    await sched.tick();
-    await sched.tick();
-    assert.ok(Date.now() - startedAt < 400, 'a 500ms gate call must not have blocked either tick');
+    // The gate call stays in flight until released: two ticks that come back while it is held were not blocked by it.
+    let guard: NodeJS.Timeout | undefined;
+    const ticked = await Promise.race([
+      (async () => { await sched.tick(); await sched.tick(); return true; })(),
+      new Promise<boolean>((r) => { guard = setTimeout(() => r(false), 30_000); }),
+    ]);
+    clearTimeout(guard);
+    assert.equal(ticked, true, 'a gate call still in flight must not block either tick');
+    assert.notEqual(store.getTask(task.id)!.status, 'done', 'the call was still held when the ticks came back');
     assert.ok(stub.count() <= 1, 'the second tick did not re-fire a call already in flight');
+    stub.release();
 
     await settle(sched, () => store.getTask(task.id)!.status === 'done');
     assert.equal(stub.count(), 1, 'exactly one gate call, across every tick that saw the parked ticket');

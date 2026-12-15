@@ -7,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/queue.ts';
 import { Scheduler } from '../src/scheduler.ts';
+import { RunClock } from '../src/runClock.ts';
+import { FakeTime } from './fakeclock.ts';
 import { checkMain } from '../src/postMerge.ts';
 import { acquireVerifySlot, maxVerifies, verifySlotStats, VerifyWaitAborted, withVerifySlot } from '../src/verify/slots.ts';
 
@@ -238,20 +240,24 @@ test('a DB created without runs.verify_wait_ms migrates, opens and reads 0', () 
 
 test('time queued for a test slot does not count against the run deadline', () =>
   withCap('1', async () => {
-    // The only slot is held for 6 s and the run deadline is 4 s (enough to set up the worktree on a busy machine). Counting the queue, the run would be aborted while
-    // waiting ('aborted while waiting for a verify slot') with its work done, as finished tickets were.
+    // The only slot is held while the run's own clock (a fake one) moves 6 s on, and the run deadline is 4 s. Counting the queue, the run would be aborted while
+    // waiting ('aborted while waiting for a verify slot') with its work done, as finished tickets were. Nothing here waits on the wall clock.
+    const time = new FakeTime();
     const store = new Store(':memory:');
     const repo = fixtureRepo();
     try {
       const t = store.addTask({ title: 'gate', prompt: WORK, kind: 'code', runner: 'shell', repo, testCmd: 'true' });
       const held = await acquireVerifySlot();
-      const sched = new Scheduler(store, { tickMs: 5, verifyEnabled: false, maxWorkers: 1, taskTimeoutMs: 4000 });
-      const drained = sched.drain(30_000);
-      await until(() => verifySlotStats().waiting === 1);
-      await sleep(6000);
+      const sched = new Scheduler(store, { tickMs: 5, verifyEnabled: false, maxWorkers: 1, taskTimeoutMs: 4000, runClock: (budgetMs, onExpire) => new RunClock(budgetMs, onExpire, time.now, time) });
+      const drained = sched.drain(120_000);
+      await until(() => verifySlotStats().waiting === 1, 120_000);
+      time.advance(6000);
       held.release();
       await drained;
       const task = store.getTask(t.id)!;
+      // A deadline hit in the queue would requeue the ticket and let a second attempt pass: the first attempt is the one that counts.
+      assert.equal(store.runsForTask(t.id).length, 1, 'one attempt: the queue did not spend the run\'s deadline');
+      assert.ok(!store.eventsForTask(t.id).some((e) => /run deadline/.test(e.message ?? '')), 'no deadline was reached');
       assert.notEqual(task.status, 'canceled', `the run was cancelled in the queue: ${task.error ?? ''}`);
       assert.equal(store.latestRun(t.id)!.testsPassed, true);
       await sched.stop();

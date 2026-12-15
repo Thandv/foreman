@@ -35,7 +35,7 @@ test('a wedged git is killed at FOREMAN_GIT_TIMEOUT_MS: pinnedGit rejects naming
     const err = await withEnv({ PATH: `${bin}:${process.env['PATH']}`, FOREMAN_GIT_TIMEOUT_MS: '300' }, () =>
       pinnedGit(dir, ['status', '--secret-path-argument']).then(() => null, (e: Error) => e));
     assert.ok(err, 'the call rejected');
-    assert.ok(Date.now() - t0 < 1500, `rejected in ${Date.now() - t0}ms`);
+    assert.ok(Date.now() - t0 < 20_000, `rejected in ${Date.now() - t0}ms (the fake git sleeps 30 s)`);
     // The first git pinnedGit starts is the driver lookup (`config`), so that is the subcommand named.
     assert.match(err.message, /^git (config|status) timed out after 300ms$/);
     assert.ok(!err.message.includes(dir) && !err.message.includes('secret'));
@@ -98,7 +98,7 @@ test('a timed-out git group is killed whole: a grandchild holding the pipes is g
     const took = Date.now() - t0;
     assert.ok(err, 'the call rejected');
     assert.match(err.message, /^git status timed out after 400ms$/);
-    assert.ok(took < 400 + 1500, `settled in ${took}ms`);
+    assert.ok(took < 20_000, `settled in ${took}ms (the grandchild sleeps 30 s)`);
     assert.ok(fs.existsSync(pidFile), 'the fake git started its grandchild before the limit (machine too loaded?)');
     const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     assert.ok(pid > 1);

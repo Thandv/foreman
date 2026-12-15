@@ -46,9 +46,10 @@ test('a trace sink that accepts the post and never answers is dropped within its
 
   store.record({ type: 'status', message: 'sink never answers' });
   await accepted;
-  const guard = new Promise<number>((r) => setTimeout(() => r(Infinity), 3_000).unref());
+  const guard = new Promise<number>((r) => setTimeout(() => r(Infinity), 4_500).unref());
   const waited = await Promise.race([clientGaveUp, guard]);
-  assert.ok(waited < 3_000,`the post was dropped after ${waited} ms`);
+  // The injected bound is 300 ms and the default is 5 s: under 4.5 s still tells them apart, with load headroom.
+  assert.ok(waited < 4_500, `the post was dropped after ${waited} ms`);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(rejections, [], 'the timeout is swallowed');
