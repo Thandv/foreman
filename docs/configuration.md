@@ -127,6 +127,8 @@ overrides a persona's server URL (default `http://127.0.0.1:<port>/v1`, `src/ali
 | `FOREMAN_SKILL_BRIEF_BYTES` | `9000` | Byte budget for the skills block of one brief | `src/config.ts` |
 | `FOREMAN_TRACE_SINK` | unset | URL each trace event is also posted to | `src/trace.ts` |
 | `FOREMAN_TRACE_KEY` | unset | Bearer key sent with posts to the trace sink | `src/trace.ts` |
+| `FOREMAN_TRACE_SINK` timeout | 5 s | A post to the trace sink is dropped after 5 s; the failure is ignored (not configurable) | `src/trace.ts` |
+| `FOREMAN_API_TIMEOUT_S` | `120` | Seconds a CLI command waits for the daemon before failing with `daemon did not answer within N s`. Fractions are allowed; empty, zero or non-numeric falls back to the default. `approve`, `ask`, `build`, `improve`, `prune`, `playbook forge` and `memory consolidate` wait on a model call or long job and are not subject to it. `doctor` uses its own longer wait (the 240 s model-check deadline plus 30 s) and ignores this value | `src/cli.ts` |
 | `FOREMAN_BACKUP` | on | `off` turns the ledger backup off | `src/backup.ts` |
 | `FOREMAN_BACKUP_DIR` | `$FOREMAN_HOME/backups` | Where backups are written | `src/backup.ts` |
 | `FOREMAN_BACKUP_COPY_DIR` | unset | A second copy on another disk; unset, `serve` warns | `src/backup.ts` |

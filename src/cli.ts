@@ -16,7 +16,7 @@ import { sandboxSummary } from './security/sandbox.ts';
 import { probeCloud } from './models.ts';
 import { skillVariantFor, tierModel } from './roles.ts';
 import { workerSuiteInJail } from './doctorJail.ts';
-import { doctorTimingLine } from './doctorTiming.ts';
+import { DOCTOR_DEADLINE_MS, doctorTimingLine } from './doctorTiming.ts';
 import { SHELL_ENV, whoseLines } from './doctorEnv.ts';
 import { formatSkillList, skillBlock, skillsFor, skillsSummary } from './skills.ts';
 import { stopDaemon, systemDescribe, systemListeners } from './daemonOwner.ts';
@@ -361,14 +361,30 @@ function apiCallLong(path: string, body: unknown): Promise<any> {
   });
 }
 
-async function apiCall(path: string, init?: RequestInit): Promise<any> {
+/**
+ * Seconds apiCall waits for the daemon's answer (FOREMAN_API_TIMEOUT_S
+ * overrides). Everything that goes through apiCall is a ledger read or a quick
+ * write; a request that waits on a model call or a long job uses apiCallLong.
+ */
+const API_TIMEOUT_MS = (() => {
+  const s = Number(process.env['FOREMAN_API_TIMEOUT_S']);
+  // AbortSignal.timeout wants a whole number of ms, and a timer cannot exceed 2^31-1.
+  return s > 0 ? Math.min(2_147_483_647, Math.max(1, Math.round(s * 1000))) : 120_000;
+})();
+// doctor waits for the daemon's own model-check deadline, so its request gets that plus this margin.
+const DOCTOR_WAIT_MARGIN_MS = 30_000;
+
+/** `timeoutMs` is a per-call bound for a caller that legitimately waits longer than the default. */
+async function apiCall(path: string, init?: RequestInit, timeoutMs: number = API_TIMEOUT_MS): Promise<any> {
   let res: Response;
   try {
     res = await fetch(`${base}${path}`, {
       ...init,
       headers: init?.body ? { 'content-type': 'application/json' } : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
+    if ((err as Error).name === 'TimeoutError') throw new Error(`daemon did not answer within ${timeoutMs / 1000} s`);
     // A bare `catch {}` here reported every failure as "is foreman serve
     // running?" — including a request to a daemon that was demonstrably up and
     // forty minutes into its uptime. Six re-reviews were reported as a dead
@@ -1098,17 +1114,15 @@ async function main(): Promise<number> {
       const ask = args._.slice(1).join(' ').trim();
       if (!ask) throw new Error('usage: foreman ask "<what you want>" [--repo <path>] [--yes]');
       const confirm = Boolean(args.flags['yes']);
-      const d = await apiCall('/api/ask', {
-        method: 'POST',
-        body: JSON.stringify({
-          ask,
-          repo: flagStr(args, 'repo') ?? null,
-          sensitivity: flagStr(args, 'sensitivity'),
-          runner: flagStr(args, 'runner'),
-          budgetUsd: flagStr(args, 'budget') === undefined ? null : Number(flagStr(args, 'budget')),
-          priority: Number(flagStr(args, 'priority') ?? 0),
-          confirm,
-        }),
+      // Planning waits on a model call: no short timeout.
+      const d = await apiCallLong('/api/ask', {
+        ask,
+        repo: flagStr(args, 'repo') ?? null,
+        sensitivity: flagStr(args, 'sensitivity'),
+        runner: flagStr(args, 'runner'),
+        budgetUsd: flagStr(args, 'budget') === undefined ? null : Number(flagStr(args, 'budget')),
+        priority: Number(flagStr(args, 'priority') ?? 0),
+        confirm,
       });
       const plan = d.plan;
       process.stdout.write(`plan${plan.degraded ? ' (degraded)' : ''}: ${plan.notes || plan.ask}\n\n`);
@@ -1218,15 +1232,13 @@ async function main(): Promise<number> {
     case 'improve': {
       const confirm = Boolean(args.flags['yes']);
       const allowCore = Boolean(args.flags['allow-core']);
-      const d = await apiCall('/api/improve', {
-        method: 'POST',
-        body: JSON.stringify({
-          area: flagStr(args, 'area') ?? null,
-          confirm,
-          allowCore,
-          budgetUsd: flagStr(args, 'budget') === undefined ? undefined : Number(flagStr(args, 'budget')),
-          runner: flagStr(args, 'runner'),
-        }),
+      // The proposal waits on a model call: no short timeout.
+      const d = await apiCallLong('/api/improve', {
+        area: flagStr(args, 'area') ?? null,
+        confirm,
+        allowCore,
+        budgetUsd: flagStr(args, 'budget') === undefined ? undefined : Number(flagStr(args, 'budget')),
+        runner: flagStr(args, 'runner'),
       });
       const p = d.proposal;
       process.stdout.write(`proposal${p.degraded ? ' (degraded)' : ''}: ${p.title}\n  area: ${p.area}\n  why:  ${p.rationale}\n\n`);
@@ -1691,12 +1703,10 @@ async function main(): Promise<number> {
       throw new Error('usage: foreman tools ls|show|rm|quarantine|release [<name>]');
     }
     case 'prune': {
-      const r = await apiCall('/api/prune', {
-        method: 'POST',
-        body: JSON.stringify({
-          olderThanDays: flagStr(args, 'days') === undefined ? undefined : Number(flagStr(args, 'days')),
-          keepDepsCaches: flagStr(args, 'keep-deps') === undefined ? undefined : Number(flagStr(args, 'keep-deps')),
-        }),
+      // Removing many branches and caches can take minutes: no short timeout.
+      const r = await apiCallLong('/api/prune', {
+        olderThanDays: flagStr(args, 'days') === undefined ? undefined : Number(flagStr(args, 'days')),
+        keepDepsCaches: flagStr(args, 'keep-deps') === undefined ? undefined : Number(flagStr(args, 'keep-deps')),
       });
       process.stdout.write(`removed ${r.removed.length} branch(es); kept ${r.kept.length} still awaiting a decision\n`);
       for (const b of r.removed) process.stdout.write(`  - ${b}\n`);
@@ -1781,7 +1791,7 @@ async function main(): Promise<number> {
       process.stdout.write(`${doctorTimingLine()}\n`);
       const resident = await residentSummary();
       // null when no daemon answered: then every line is this shell's own, and doctor still exits 1.
-      const d = await apiCall('/api/doctor').catch((err: unknown) => {
+      const d = await apiCall('/api/doctor', undefined, DOCTOR_DEADLINE_MS + DOCTOR_WAIT_MARGIN_MS).catch((err: unknown) => {
         process.stdout.write(`daemon: ${(err as Error).message}\nevery line below describes ${SHELL_ENV}, not the daemon's\n`);
         return null;
       });
@@ -1932,10 +1942,8 @@ async function main(): Promise<number> {
         return 0;
       }
       if (sub === 'consolidate') {
-        const r = await apiCall('/api/memory/consolidate', {
-          method: 'POST',
-          body: JSON.stringify({ scope: flagStr(args, 'scope') ?? 'global' }),
-        });
+        // Consolidation waits on a model call: no short timeout.
+        const r = await apiCallLong('/api/memory/consolidate', { scope: flagStr(args, 'scope') ?? 'global' });
         process.stdout.write(
           `${r.scope}: read ${r.episodesRead} episode(s) → wrote ${r.factsWritten} fact(s), retired ${r.retired}` +
             `${r.degraded ? ' [degraded]' : ''}\n${r.reason}\n`,
@@ -2197,10 +2205,8 @@ async function main(): Promise<number> {
       if (sub === 'forge') {
         const domain = args._[2];
         if (!domain) throw new Error('usage: foreman playbook forge "<domain>" [--ask "<request>"]');
-        const d = await apiCall('/api/playbooks/forge', {
-          method: 'POST',
-          body: JSON.stringify({ domain, ask: flagStr(args, 'ask') ?? null }),
-        });
+        // Drafting waits on a model call: no short timeout.
+        const d = await apiCallLong('/api/playbooks/forge', { domain, ask: flagStr(args, 'ask') ?? null });
         const p = d.playbook;
         process.stdout.write(`drafted ${p.id}: ${p.description}\n`);
         process.stdout.write(`  roles: ${roleLine(p)}\n`);
