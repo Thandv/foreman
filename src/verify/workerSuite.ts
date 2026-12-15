@@ -10,7 +10,6 @@ import path from 'node:path';
 import os from 'node:os';
 import { OUTPUT_DIR_NAME, resultFileFor, savedOutputs } from './suiteOutput.ts';
 import type { Store } from '../queue.ts';
-import type { Run } from '../types.ts';
 
 export interface WorkerSuiteResult {
   version: 1;
@@ -132,11 +131,4 @@ export function recordWorkerSuite(store: Store, root: string, runId: string, tas
   fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(r, null, 2)}\n`);
   store.addArtifact({ runId, taskId, type: 'worker-suite', path: file, summary: r.line });
-}
-
-/** The line of a run whose result was recorded earlier (a re-review); null when there is none. */
-export function storedWorkerSuiteNote(store: Store, run: Run | null): string | null {
-  if (!run) return null;
-  const row = store.artifactsForTask(run.taskId).filter((a) => a.type === 'worker-suite' && a.runId === run.id).at(-1);
-  return row?.summary ?? null;
 }
