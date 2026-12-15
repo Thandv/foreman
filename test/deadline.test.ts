@@ -18,6 +18,8 @@ import { acquireVerifySlot, verifySlotStats } from '../src/verify/slots.ts';
 import { FakeTime } from './fakeclock.ts';
 
 const MIN = 60_000;
+// Load-safe: the runs' deadlines are on FakeTime, so a test takes ~1 s of wall time even loaded; this only bounds a hang.
+const FREEZE_GUARD_MS = 180_000;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** Poll with a generous freeze guard: nothing here asserts on wall time. */
@@ -69,7 +71,7 @@ function rig(time: FakeTime, opts: { maxWorkers?: number } = {}): { store: Store
 
 const DEADLINE_IN_WORK = /run deadline \(60 min\) reached during work; 0 min queued were not counted/;
 
-test('a worker\'s wait for a test slot is not charged to its run: past the budget on the wall clock, the run is not aborted', { timeout: 180_000 }, async () => {
+test('a worker\'s wait for a test slot is not charged to its run: past the budget on the wall clock, the run is not aborted', { timeout: FREEZE_GUARD_MS }, async () => {
   const time = new FakeTime();
   const { store, sched } = rig(time);
   let abortedInRunner: boolean | null = null;
@@ -102,7 +104,7 @@ test('a worker\'s wait for a test slot is not charged to its run: past the budge
   }
 });
 
-test('the same run without the slot wait does reach its deadline at 60 minutes (the wait is what made the difference)', { timeout: 180_000 }, async () => {
+test('the same run without the slot wait does reach its deadline at 60 minutes (the wait is what made the difference)', { timeout: FREEZE_GUARD_MS }, async () => {
   const time = new FakeTime();
   const { store, sched } = rig(time);
   let abortedInRunner: boolean | null = null;
@@ -124,7 +126,7 @@ test('the same run without the slot wait does reach its deadline at 60 minutes (
   }
 });
 
-test('a run that outlives its budget is failed as a timeout, not canceled: the error names the deadline and the stage, the worktree and the diff are kept', { timeout: 180_000 }, async () => {
+test('a run that outlives its budget is failed as a timeout, not canceled: the error names the deadline and the stage, the worktree and the diff are kept', { timeout: FREEZE_GUARD_MS }, async () => {
   const time = new FakeTime();
   const { store, sched } = rig(time);
   const repo = fixtureRepo();
@@ -155,7 +157,7 @@ test('a run that outlives its budget is failed as a timeout, not canceled: the e
   }
 });
 
-test('a run that times out with attempts left is requeued with the timeout as its note, and its dependents are not failed', { timeout: 180_000 }, async () => {
+test('a run that times out with attempts left is requeued with the timeout as its note, and its dependents are not failed', { timeout: FREEZE_GUARD_MS }, async () => {
   const time = new FakeTime();
   const { store, sched } = rig(time);
   let calls = 0;
@@ -203,7 +205,7 @@ test('a run that times out with attempts left is requeued with the timeout as it
   }
 });
 
-test('a task failed by its deadline fails its dependents as failed (never "ended as canceled"), and a retry revives them', { timeout: 180_000 }, async () => {
+test('a task failed by its deadline fails its dependents as failed (never "ended as canceled"), and a retry revives them', { timeout: FREEZE_GUARD_MS }, async () => {
   const time = new FakeTime();
   const { store, sched } = rig(time);
   let calls = 0;
@@ -247,7 +249,7 @@ test('a task failed by its deadline fails its dependents as failed (never "ended
   }
 });
 
-test('an operator cancel during the runner still ends canceled — also when the deadline had already fired', { timeout: 180_000 }, async () => {
+test('an operator cancel during the runner still ends canceled — also when the deadline had already fired', { timeout: FREEZE_GUARD_MS }, async () => {
   for (const deadlineFirst of [false, true]) {
     const time = new FakeTime();
     const { store, sched } = rig(time);
@@ -291,7 +293,7 @@ test('an operator cancel during the runner still ends canceled — also when the
   }
 });
 
-test('the verify-slot handler stops the asking run\'s clock while its wrapper queues, and starts it again on grant and on close', { timeout: 180_000 }, async () => {
+test('the verify-slot handler stops the asking run\'s clock while its wrapper queues, and starts it again on grant and on close', { timeout: FREEZE_GUARD_MS }, async () => {
   const prevCap = process.env['FOREMAN_MAX_VERIFIES'];
   process.env['FOREMAN_MAX_VERIFIES'] = '1';
   const time = new FakeTime();
@@ -353,7 +355,7 @@ test('the verify-slot handler stops the asking run\'s clock while its wrapper qu
 
 // ------------------------------------------------------------ review r1 on-top
 
-test('a budget hard-stop that comes after the deadline fired still goes to the operator: the task is not given another attempt', { timeout: 180_000 }, async () => {
+test('a budget hard-stop that comes after the deadline fired still goes to the operator: the task is not given another attempt', { timeout: FREEZE_GUARD_MS }, async () => {
   const time = new FakeTime();
   const { store, sched } = rig(time);
   let calls = 0;

@@ -103,6 +103,7 @@ test('GET /state does not scale with the length of the history', async () => {
     assert.ok(small.statements > 0, 'the counter sees the snapshot\'s queries');
     assert.equal(large.statements, small.statements, `queries per snapshot went from ${small.statements} to ${large.statements} as history grew 13x`);
     // A loose ceiling for a pathological slowdown the count cannot see; ~50ms on an idle machine.
+    // Load-safe: the exact check is the statement count above; 5000 ms is 100x the idle time, so only a hang or a real blow-up trips it.
     assert.ok(large.ms < 5000, `a 650-task snapshot took ${large.ms}ms`);
   } finally {
     await shutdown(server, sched, store);
