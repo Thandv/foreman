@@ -1,20 +1,16 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { config } from '../config.ts';
 import { provisionDeps } from '../deps.ts';
 import { checkoutWorktree } from '../isolate.ts';
-import { gitTimeoutOpts, timedGit } from '../gitTimeout.ts';
+import { gitInGroup, gitTimeoutOpts, timedGit } from '../gitTimeout.ts';
 import type { Store } from '../queue.ts';
 import type { Run } from '../types.ts';
 import { isTestPath } from './literals.ts';
 import { exists, git, inside, isDocPath, isRunnableTest, messageOf, nodeTestScript, PINNED, pinnedEnv, shq, withinScratch } from './revertCheck.ts';
 import { allLines, changedLinesOf, changedTests, findTests, namePatternFor, type ChangedTest, type TestCall } from './testNames.ts';
 import { removeScratch } from './tests.ts';
-
-const execBuf = promisify(execFile);
 
 /**
  * The revert check, per test: a REVIEWER AID that decides nothing. For a code
@@ -150,7 +146,7 @@ async function writeFromTree(repo: string, tree: string, root: string, rel: stri
   const [, mode, type, oid] = m;
   if (type !== 'blob') return;
   const catArgs = ['cat-file', 'blob', oid!];
-  const { stdout } = await timedGit(execBuf('git', [...PINNED, ...catArgs], { cwd: repo, env: pinnedEnv(), encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts() }), catArgs);
+  const { stdout } = await timedGit(gitInGroup([...PINNED, ...catArgs], { cwd: repo, env: pinnedEnv(), encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts() }), catArgs);
   await fsp.mkdir(path.dirname(target), { recursive: true });
   await fsp.rm(target, { recursive: true, force: true });
   if (mode === '120000') await fsp.symlink(stdout.toString('utf8'), target);
