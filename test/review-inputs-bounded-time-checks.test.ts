@@ -14,9 +14,11 @@ test('a long line of dashes in a worker report is checked in time that grows wit
   // cubed steps \u2014 3 000 dashes took about 6 seconds, 20 000 about half an hour \u2014 in the daemon, on text the worker
   // writes. The bound is a hang guard, not a benchmark: each of these takes about a millisecond.
   for (const line of ['-'.repeat(3_000), `${'-'.repeat(3_000)} x`, '\u2014'.repeat(3_000), `> ${'-- '.repeat(1_000)}`, '-'.repeat(200_000)]) {
-    const from = process.hrtime.bigint();
+    // CPU time of this process, not the wall clock: a loaded machine stretches the wall time, not the work.
+    const from = process.cpuUsage();
     assert.equal(quoteWorkerText(line), line);
-    const ms = Number(process.hrtime.bigint() - from) / 1e6;
+    const used = process.cpuUsage(from);
+    const ms = (used.user + used.system) / 1e3;
     assert.ok(ms < 1_000, `a line of ${line.length} characters took ${ms.toFixed(0)} ms`);
   }
 });
