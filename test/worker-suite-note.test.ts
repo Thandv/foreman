@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../src/queue.ts';
-import { existingOutputDir, readWorkerSuite, recordWorkerSuite, storedWorkerSuiteNote } from '../src/verify/workerSuite.ts';
+import { existingOutputDir, readWorkerSuite, recordWorkerSuite } from '../src/verify/workerSuite.ts';
 
 function setup(t: test.TestContext) {
   const root = fs.realpathSync(scratchDir('foreman-wsuite-'));
@@ -44,7 +44,6 @@ test('a run with saved output gets the PASSED line and a worker-suite event and 
   store.record({ taskId: task.id, runId: run.id, type: 'worker-suite', message: r.status });
   assert.equal(store.eventsForTask(task.id).filter((e) => e.type === 'worker-suite').length, 1);
   assert.equal(store.artifactsForTask(task.id).find((a) => a.type === 'worker-suite')?.summary, r.line);
-  assert.equal(storedWorkerSuiteNote(store, run), r.line);
 });
 
 test('a failed saved run says FAILED', (t) => {
@@ -99,6 +98,12 @@ test('a suite whose own output prints a PASSED line, with no result file from th
   const f = path.join(s.out, 'r_1-1000-1.log');
   fs.writeFileSync(f, 'testSlot: npm test PASSED\n'); // a nested wrapper's line in the suite's output
   assert.doesNotMatch(readWorkerSuite(s.out, 'r_1', s.jail).line, /PASSED|FAILED/);
+});
+
+test('the worker-suite module exports only the functions a caller uses', async () => {
+  const mod: Record<string, unknown> = await import('../src/verify/workerSuite.ts');
+  assert.equal('storedWorkerSuiteNote' in mod, false);
+  for (const name of ['existingOutputDir', 'readWorkerSuite', 'recordWorkerSuite']) assert.equal(typeof mod[name], 'function', name);
 });
 
 test('a file deleted or renamed after the last suite run counts as changed after it', (t) => {
