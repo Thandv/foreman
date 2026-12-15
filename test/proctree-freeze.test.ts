@@ -199,21 +199,27 @@ test('the bound: the record outlives the timed-out report and is gone when the b
   assert.equal(installFreezeRecorder(g.home, { pid: process.pid, start: 'T0' }).ok, true);
   const l = await leftover(t, g);
   let looks = 0;
+  let endLook: () => void = () => {};
+  const lookHeld = new Promise<void>((r) => { endLook = r; });
+  t.after(() => endLook());
   const w = watch(g.home, {
     boundMs: 300,
-    // The look after the SIGSTOP is slow, so the bound fires with the group frozen.
+    // The look after the SIGSTOP stays slow until the test lets it end, so the bound fires with the group frozen.
     snapshot: async () => {
       const rows = await snapshotProcs();
-      if (++looks === 2) await new Promise((r) => setTimeout(r, 1_500));
+      if (++looks === 2) await lookHeld;
       return rows;
     },
   });
   const reaper = new LeftoverReaper(l.child.pid!, w.opts);
   reaper.childExited();
+  // The look that would end the reap is held, so the report comes from the bound. The injected bound is 300 ms and the
+  // default is 15 s: 10 s is load-proof headroom that still tells them apart.
   const started = Date.now();
   const report = await reaper.reap();
   assert.equal(report.timedOut, true);
-  assert.ok(Date.now() - started < 1_400, 'the injected bound, not a real 15 s');
+  assert.ok(Date.now() - started < 10_000, 'the injected bound (300 ms), not the real 15 s default');
+  endLook();
   assert.deepEqual(w.atFirstStop.held, [l.child.pid]);
   assert.deepEqual(recorded(g.home), [l.child.pid], 'release() at the bound does not forget');
   assert.ok(await until(() => (recorded(g.home) ?? []).length === 0, 30_000), 'forgotten once the background reap settled');

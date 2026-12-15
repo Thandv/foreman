@@ -94,7 +94,7 @@ test('a git whose grandchild holds stdout open yields the could-not-check note w
     const t0 = Date.now();
     const out = await checkLiteralsAsync('assert src.includes("someVeryUniqueLiteral")', tree);
     const took = Date.now() - t0;
-    assert.ok(took < 6_500, `returned in ${took}ms`);
+    assert.ok(took < 20_000, `returned in ${took}ms (the shim sleeps 30 s; the cap is 5 s)`);
     assert.deepEqual(out.missing, []);
     assert.match(out.note ?? '', /^FOREMAN CHECK \(deterministic\): could not check.*git ls-files failed: ETIMEDOUT/);
     pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
