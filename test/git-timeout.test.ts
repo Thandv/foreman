@@ -153,6 +153,26 @@ test('gitInGroup resolves a normal run and rejects a failing one with its exit c
   }
 });
 
+test('gitInGroup puts a bounded stderr excerpt in the message of a failing run', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-group-msg-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const run = (args: string[], extra: object = {}) =>
+      gitInGroup(args, { cwd: dir, ...gitTimeoutOpts(), ...extra } as never).then(() => null, (e: Error & { stderr?: unknown }) => e);
+    const short = await run(['checkout', 'no-such-branch']);
+    assert.match(short?.message ?? '', /^git exited with 1: /);
+    assert.match(short?.message ?? '', /pathspec 'no-such-branch' did not match/);
+    const buf = await run(['checkout', 'no-such-branch'], { encoding: 'buffer' });
+    assert.match(buf?.message ?? '', /pathspec 'no-such-branch' did not match/);
+    const long = await run(['checkout', 'x'.repeat(3000)]);
+    assert.match(long?.message ?? '', /^git exited with 128: fatal: failed to stat 'x+/);
+    assert.ok((long?.message.length ?? 0) < 600, `message is bounded, got ${long?.message.length}`);
+    assert.ok(String(long?.stderr).length > 3000, 'err.stderr is whole');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('every git process src/ starts carries gitTimeoutOpts', () => {
   const src = path.join(import.meta.dirname, '..', 'src');
   const bare: string[] = [];
