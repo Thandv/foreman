@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { pinnedGit } from '../src/isolate.ts';
-import { gitSubcommand, gitTimeoutMs, gitTimeoutOpts } from '../src/gitTimeout.ts';
+import { gitInGroup, gitSubcommand, gitTimeoutMs, gitTimeoutOpts, timedGit } from '../src/gitTimeout.ts';
 
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -72,13 +73,96 @@ test('a call\'s own shorter limit is kept, and FOREMAN_GIT_TIMEOUT_MS still lowe
   await withEnv({ FOREMAN_GIT_TIMEOUT_MS: '300' }, async () => assert.equal(gitTimeoutOpts(5_000).timeout, 300));
 });
 
+test('gitTimeoutOpts takes an explicit ms that FOREMAN_GIT_TIMEOUT_MS does not lower', async () => {
+  await withEnv({ FOREMAN_GIT_TIMEOUT_MS: '300' }, async () => {
+    assert.equal(gitTimeoutOpts(Infinity, 7_000).timeout, 7_000);
+    assert.equal(gitTimeoutOpts().timeout, 300);
+  });
+  assert.deepEqual(gitTimeoutOpts(), { timeout: 120_000, killSignal: 'SIGKILL' });
+});
+
+test('a timed-out git group is killed whole: a grandchild holding the pipes is gone and the call settles on its own timer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-group-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const pidFile = path.join(dir, 'grandchild.pid');
+    const fake = path.join(bin, 'git');
+    // The grandchild inherits git's stdout and stderr, so the pipes stay open as long as it lives.
+    fs.writeFileSync(fake, `#!/bin/sh\n[ -n "$FAKE_GIT_WARM" ] && exit 0\nsleep 30 &\necho $! > "${pidFile}"\nwait\n`, { mode: 0o755 });
+    execFileSync(fake, [], { env: { ...process.env, FAKE_GIT_WARM: '1' } });
+    const args = ['status', '--secret-path-argument'];
+    const t0 = Date.now();
+    const err = await withEnv({ PATH: `${bin}:${process.env['PATH']}` }, () =>
+      timedGit(gitInGroup(args, { cwd: dir, ...gitTimeoutOpts(Infinity, 400) }), args).then(() => null, (e: Error) => e));
+    const took = Date.now() - t0;
+    assert.ok(err, 'the call rejected');
+    assert.match(err.message, /^git status timed out after 400ms$/);
+    assert.ok(took < 400 + 1500, `settled in ${took}ms`);
+    assert.ok(fs.existsSync(pidFile), 'the fake git started its grandchild before the limit (machine too loaded?)');
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(pid > 1);
+    for (let i = 0; i < 40 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+    const survived = alive(pid);
+    if (survived) process.kill(pid, 'SIGKILL');
+    assert.equal(survived, false, 'the grandchild is gone');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a process that dies of SIGTERM while a git group is in flight takes the group with it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-group-sig-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const pidFile = path.join(dir, 'grandchild.pid');
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nwait\n`, { mode: 0o755 });
+    const mod = pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'gitTimeout.ts')).href;
+    const script = `import { gitInGroup } from ${JSON.stringify(mod)}; gitInGroup(['status'], { timeout: 60000 }).catch(() => {}); console.log('started');`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env['PATH']}` }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const exited = new Promise<string | null>((resolve) => child.on('close', (_c, sig) => resolve(sig)));
+    await new Promise((r) => child.stdout.once('data', r));
+    for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(fs.existsSync(pidFile), 'the fake git started its grandchild');
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(pid > 1 && alive(pid));
+    child.kill('SIGTERM');
+    assert.equal(await exited, 'SIGTERM', 'the process still dies of the signal');
+    for (let i = 0; i < 40 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+    const survived = alive(pid);
+    if (survived) process.kill(pid, 'SIGKILL');
+    assert.equal(survived, false, 'the grandchild is gone');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gitInGroup resolves a normal run and rejects a failing one with its exit code', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-group-ok-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const ok = await gitInGroup(['rev-parse', '--is-inside-work-tree'], { cwd: dir, ...gitTimeoutOpts() });
+    assert.equal(String(ok.stdout).trim(), 'true');
+    const bad = await gitInGroup(['rev-parse', '--verify', 'nope^{commit}'], { cwd: dir, ...gitTimeoutOpts() }).then(() => null, (e: { code?: unknown }) => e);
+    assert.equal(bad?.code, 128);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('every git process src/ starts carries gitTimeoutOpts', () => {
   const src = path.join(import.meta.dirname, '..', 'src');
   const bare: string[] = [];
   for (const rel of fs.readdirSync(src, { recursive: true }) as string[]) {
     if (!rel.endsWith('.ts')) continue;
     const text = fs.readFileSync(path.join(src, rel), 'utf8');
-    for (const m of text.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync|exec|execGit|execBuf)\(\s*'git'/g)) {
+    // gitInGroup's own spawn is the one named exception: it enforces its required `timeout` on a timer of its own.
+    const own = rel === 'gitTimeout.ts' ? 'spawn' : null;
+    for (const m of text.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync|exec|execGit|execBuf)\(\s*'git'|(?<!function )\bgitInGroup\(/g)) {
+      if (own && m[0].startsWith(own)) continue;
       let depth = 0;
       let end = m.index + m[0].indexOf('(');
       do depth += text[end] === '(' ? 1 : text[end] === ')' ? -1 : 0; while (depth > 0 && ++end < text.length);

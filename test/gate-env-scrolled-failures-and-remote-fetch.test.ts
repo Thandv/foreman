@@ -126,6 +126,9 @@ test('behindMain does not fetch a missing object from a remote the repo\'s confi
     git(dir, ['init', '-q']);
     git(dir, ['config', 'user.email', 'test@example.com']);
     git(dir, ['config', 'user.name', 'Test']);
+    // The test deletes one loose object below: no background gc or maintenance may pack it first.
+    git(dir, ['config', 'gc.auto', '0']);
+    git(dir, ['config', 'maintenance.auto', 'false']);
     fs.mkdirSync(path.join(dir, 'test'));
     fs.writeFileSync(path.join(dir, 'test', 'a.test.js'), '// a\n');
     git(dir, ['add', '-A']);

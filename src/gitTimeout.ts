@@ -2,6 +2,8 @@
 // would otherwise hang its caller forever and be orphaned; past the limit it is killed with SIGKILL and the caller
 // rejects with an error naming the subcommand only.
 
+import { spawn } from 'node:child_process';
+
 export const DEFAULT_GIT_TIMEOUT_MS = 120_000;
 
 /** FOREMAN_GIT_TIMEOUT_MS, read on each call; empty, non-numeric or non-positive keeps the default. */
@@ -14,10 +16,117 @@ export function gitTimeoutMs(): number {
 
 /**
  * The options every git spawn carries (execFile, execFileSync and spawn all take them). `capMs` keeps a call's own
- * shorter limit: a synchronous lookup holds the event loop for as long as git runs.
+ * shorter limit: a synchronous lookup holds the event loop for as long as git runs. `explicitMs`, when given, is the
+ * limit outright and FOREMAN_GIT_TIMEOUT_MS is not read.
  */
-export function gitTimeoutOpts(capMs = Infinity): { timeout: number; killSignal: 'SIGKILL' } {
-  return { timeout: Math.min(capMs, gitTimeoutMs()), killSignal: 'SIGKILL' };
+export function gitTimeoutOpts(capMs = Infinity, explicitMs?: number): { timeout: number; killSignal: 'SIGKILL' } {
+  const timeout = explicitMs !== undefined && Number.isFinite(explicitMs) && explicitMs > 0
+    ? Math.floor(explicitMs)
+    : Math.min(capMs, gitTimeoutMs());
+  return { timeout, killSignal: 'SIGKILL' };
+}
+
+export interface GitGroupOpts {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  maxBuffer?: number;
+  encoding?: 'buffer' | BufferEncoding;
+  /** Throw the output away (stdio ignored) and settle on the exit status alone. */
+  discardOutput?: boolean;
+  timeout: number;
+  killSignal?: NodeJS.Signals;
+}
+
+/** setTimeout fires at once for a delay above this. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Process groups of git calls still running, so a stop can end them. */
+const liveGroups = new Set<number>();
+let exitHookSet = false;
+
+/** SIGKILL every git process group still running; returns how many. A caller that stops the process may call this. */
+export function killLiveGitGroups(): number {
+  let n = 0;
+  for (const pid of liveGroups) {
+    try { process.kill(-pid, 'SIGKILL'); n++; } catch { /* already gone */ }
+  }
+  liveGroups.clear();
+  return n;
+}
+
+/**
+ * Run git in its own process group and resolve like a promisified execFile ({ stdout, stderr }). On the time limit the
+ * whole group is SIGKILLed (hook and helper grandchildren too, which Node's own `timeout` would orphan), and the call
+ * rejects at once on its own timer, not when the pipes close: a grandchild may hold them open. The rejection carries
+ * killed and signal the way execFile's does, so `gitFailure` maps it to the timeout error.
+ */
+export function gitInGroup(args: readonly string[], opts: GitGroupOpts & { encoding: 'buffer' }): Promise<{ stdout: Buffer; stderr: Buffer }>;
+export function gitInGroup(args: readonly string[], opts: GitGroupOpts): Promise<{ stdout: string; stderr: string }>;
+export function gitInGroup(args: readonly string[], opts: GitGroupOpts): Promise<{ stdout: string | Buffer; stderr: string | Buffer }> {
+  if (!exitHookSet) {
+    exitHookSet = true;
+    process.on('exit', () => { killLiveGitGroups(); });
+    // A detached group no longer gets the terminal's or the parent's signal, so end the groups on a fatal signal too,
+    // then let the default action happen when nothing else listens for it.
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+      process.once(sig, () => {
+        killLiveGitGroups();
+        if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+      });
+    }
+  }
+  const limit = Math.min(opts.timeout, MAX_TIMER_MS);
+  return new Promise((resolve, reject) => {
+    // The one git spawn that is not a gitTimeoutOpts call: the limit is the required `timeout` of opts, enforced below.
+    const child = spawn('git', [...args], {
+      cwd: opts.cwd, env: opts.env, detached: true, stdio: opts.discardOutput ? 'ignore' : ['ignore', 'pipe', 'pipe'],
+    });
+    const pid = child.pid;
+    if (pid !== undefined) liveGroups.add(pid);
+    const maxBuffer = opts.maxBuffer ?? 1024 * 1024;
+    const out: Buffer[] = [];
+    const errOut: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const killGroup = (): void => {
+      if (pid === undefined) return;
+      try { process.kill(-pid, opts.killSignal ?? 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    };
+    const finish = (fn: () => void): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (pid !== undefined) liveGroups.delete(pid);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      killGroup();
+      finish(() => reject(Object.assign(new Error(`git timed out after ${opts.timeout}ms`), {
+        killed: true, signal: 'SIGKILL', code: null, timeoutMs: opts.timeout,
+      })));
+    }, limit);
+    const take = (list: Buffer[]) => (chunk: Buffer): void => {
+      if (done) return; // settled: a straggler's output must not signal a pid that may be reused
+      size += chunk.length;
+      if (size > maxBuffer) {
+        killGroup();
+        finish(() => reject(Object.assign(new Error('git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })));
+        return;
+      }
+      list.push(chunk);
+    };
+    child.stdout?.on('data', take(out));
+    child.stderr?.on('data', take(errOut));
+    child.on('error', (err) => finish(() => reject(err)));
+    child.on('close', (code, signal) => finish(() => {
+      const enc = opts.encoding ?? 'utf8';
+      const conv = (b: Buffer[]): string | Buffer => (enc === 'buffer' ? Buffer.concat(b) : Buffer.concat(b).toString(enc));
+      const stdout = conv(out);
+      const stderr = conv(errOut);
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(Object.assign(new Error(`git exited with ${code ?? signal}`), { code, signal, stdout, stderr }));
+    }));
+  });
 }
 
 /** The subcommand of a git argv: the first word that is not an option or the value of -c / -C. */
@@ -33,9 +142,9 @@ export function gitSubcommand(args: readonly string[]): string {
 
 /** Map an execFile failure: one that came from the time limit becomes an error naming the subcommand only. */
 export function gitFailure(err: unknown, args: readonly string[]): unknown {
-  const e = err as { killed?: boolean; signal?: unknown } | null;
+  const e = err as { killed?: boolean; signal?: unknown; timeoutMs?: unknown } | null;
   if (e && e.killed === true && e.signal === 'SIGKILL') {
-    return new Error(`git ${gitSubcommand(args)} timed out after ${gitTimeoutMs()}ms`);
+    return new Error(`git ${gitSubcommand(args)} timed out after ${typeof e.timeoutMs === 'number' ? e.timeoutMs : gitTimeoutMs()}ms`);
   }
   return err;
 }
