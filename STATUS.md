@@ -17,7 +17,7 @@ It prints `verify: PASS` and exits 0 only when all four pass. Its exit status is
 
 ## Known flakes
 
-None known. The wall-clock tests are written to hold under CPU load; `npm run verify:loaded` runs the gate under load.
+None known at a 1-minute load average of 16 or below. The wall-clock tests are written to hold under CPU load, and `npm run verify:loaded` runs the gate under load. Above that, on a shared machine, three `flow:` tests in `test/sandbox.test.ts` have failed and then passed when run alone.
 
 ## Known limitations
 
