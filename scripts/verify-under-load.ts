@@ -5,8 +5,9 @@
 // with the seconds the burners ran, so a shed round never reads as a loaded pass.
 //
 //   node scripts/verify-under-load.ts [burners=4] [rounds=2]
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import os from 'node:os';
+import { killGroup, spawnGroup } from './process-group.ts';
 
 const MAX_BURNERS = 4;
 const LOAD_STOP = 16;
@@ -24,7 +25,7 @@ const load = (): string => os.loadavg()[0]!.toFixed(1);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 function killBurners(): void {
-  for (const b of running) b.kill('SIGKILL');
+  for (const b of running) killGroup(b);
   running.length = 0;
 }
 function stop(why: string): void {
@@ -32,7 +33,7 @@ function stop(why: string): void {
   stopped = true;
   console.log(`verify-under-load: STOP (${why})`);
   killBurners();
-  child?.kill('SIGTERM');
+  if (child) killGroup(child, 'SIGTERM');
 }
 process.on('exit', killBurners);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(sig, () => { stop(sig); });
@@ -50,7 +51,7 @@ const watch = setInterval(() => {
 async function startBurners(): Promise<boolean> {
   for (let waited = 0; os.loadavg()[0]! > LOAD_START && waited < 900 && !stopped; waited += 5) await sleep(5_000);
   if (os.loadavg()[0]! > LOAD_START || stopped) return false;
-  for (let i = 0; i < burners; i++) running.push(spawn('nice', ['-n', '15', 'sh', '-c', 'while :; do :; done'], { stdio: 'ignore' }));
+  for (let i = 0; i < burners; i++) running.push(spawnGroup('nice', ['-n', '15', 'sh', '-c', 'while :; do :; done'], { stdio: 'ignore' }));
   return burners > 0;
 }
 
@@ -63,7 +64,7 @@ for (let round = 1; round <= rounds && !stopped; round++) {
   const t0 = Date.now();
   const out: string[] = [];
   const code = await new Promise<number>((resolve) => {
-    child = spawn('bash', ['scripts/verify.sh'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawnGroup('bash', ['scripts/verify.sh'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const keep = (c: Buffer): void => { out.push(...c.toString().split('\n')); if (out.length > 400) out.splice(0, out.length - 400); };
     child.stdout!.on('data', keep);
     child.stderr!.on('data', keep);
