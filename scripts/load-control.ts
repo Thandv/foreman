@@ -23,6 +23,14 @@ export function createLoadControl(burner: Cmd, verify: Cmd, log: (line: string) 
   const running: ChildProcess[] = [];
   let child: ChildProcess | null = null;
   let stopped = false;
+  // A failed kill (e.g. EPERM) is logged, and the remaining kills still run.
+  const kill = (c: ChildProcess, signal?: NodeJS.Signals): void => {
+    try {
+      killGroup(c, signal);
+    } catch (e) {
+      log(`verify-under-load: could not signal process group ${c.pid}: ${(e as Error).message} (${(e as NodeJS.ErrnoException).code})`);
+    }
+  };
   const ctl: LoadControl = {
     running,
     get child() { return child; },
@@ -36,7 +44,7 @@ export function createLoadControl(burner: Cmd, verify: Cmd, log: (line: string) 
     },
     clearVerify() { child = null; },
     killBurners() {
-      for (const b of running) killGroup(b);
+      for (const b of running) kill(b);
       running.length = 0;
     },
     stop(why) {
@@ -44,7 +52,7 @@ export function createLoadControl(burner: Cmd, verify: Cmd, log: (line: string) 
       stopped = true;
       log(`verify-under-load: STOP (${why})`);
       ctl.killBurners();
-      if (child) killGroup(child, 'SIGTERM');
+      if (child) kill(child, 'SIGTERM');
     },
   };
   return ctl;
