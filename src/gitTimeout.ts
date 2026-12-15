@@ -124,7 +124,11 @@ export function gitInGroup(args: readonly string[], opts: GitGroupOpts): Promise
       const stdout = conv(out);
       const stderr = conv(errOut);
       if (code === 0) resolve({ stdout, stderr });
-      else reject(Object.assign(new Error(`git exited with ${code ?? signal}`), { code, signal, stdout, stderr }));
+      else {
+        // Keep git's reason in the message, as execFile does, bounded; the whole stderr stays on err.stderr.
+        const excerpt = Buffer.concat(errOut).toString('utf8').trim().slice(0, 500).trim();
+        reject(Object.assign(new Error(`git exited with ${code ?? signal}${excerpt ? `: ${excerpt}` : ''}`), { code, signal, stdout, stderr }));
+      }
     }));
   });
 }
