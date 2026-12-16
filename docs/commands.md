@@ -151,3 +151,16 @@ the rm, as does an ordered sibling that is running or already terminal.
 --test-cmd --no-merge --repairs --prompt --role --playbook --assignee --skills --allow-core` (see [Skills](skills.md);
 `--allow-core` is not in `foreman help`, see [Self-improvement](self-improvement.md)).
 
+
+## `foreman demo`
+
+Seeds five tasks on the echo runner (no model does the work): three ordinary ones, one that fails on purpose
+("Broken migration check") and one that waits on the draft. It prints their ids and the board URL, then returns;
+watch them on the board or with `foreman watch`. The daemon must be running. The echo runner makes no model call,
+but the finished tasks still go through the normal review, so the council may call the models you have configured;
+set `FOREMAN_LOCAL_ONLY=1` to keep that on this machine.
+
+## `foreman doctor`
+
+Sends a probe prompt to each configured model, so it can take minutes when a model is slow. Use
+`FOREMAN_LOCAL_ONLY=1` to keep it local.
