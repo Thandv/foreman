@@ -1907,6 +1907,9 @@ test('FIX5: a diff artifact that is not git\'s plain patch (colour forced throug
     // A header line too long to be one is refused, and quickly: the header patterns are quadratic on it.
     const long = record(`diff --git a/docs/a.md b/docs/a.md\n--- "${'\\"'.repeat(60_000)}\n`);
     // CPU time, not the wall clock: load stretches the latter and not the work. Same bound as before.
+    // Proven against a plant (2026-12-15, on a copy of src/gate.ts): running the quoted-path pattern
+    // /"((?:[^"\\]|\\.)*)"/g over the header line ahead of the length refusal took 9,661ms of CPU and
+    // failed this bound; the real refusal took 1ms.
     const c0 = process.cpuUsage();
     assert.equal(reviewHolds(store, long.task.id).changed, null);
     const used = process.cpuUsage(c0);
