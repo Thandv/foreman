@@ -59,3 +59,27 @@ test('a command to a daemon that never answers fails with "daemon did not answer
   assert.match(r.output, /daemon did not answer within 1 s/);
   assert.ok(r.ms < 15_000, `took ${r.ms} ms`);
 });
+
+test('a daemon that sends headers then stalls the body fails with the timeout message, not an empty answer', async () => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('[');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const child = spawn(process.execPath, [CLI, 'ls'], {
+      env: { ...process.env, FOREMAN_PORT: String(port), FOREMAN_HOST: '127.0.0.1', FOREMAN_RUN_ID: '', FOREMAN_API_TIMEOUT_S: '1' },
+    });
+    let output = '';
+    child.stderr.on('data', (c) => (output += c));
+    child.stdout.on('data', (c) => (output += c));
+    const code = await new Promise<number | null>((r) => child.on('close', r));
+    assert.notEqual(code, 0);
+    assert.match(output, /daemon did not answer within 1 s/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

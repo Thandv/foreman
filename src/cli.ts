@@ -405,7 +405,16 @@ async function apiCall(path: string, init?: RequestInit, timeoutMs: number = API
     }
     throw new Error(`cannot reach foreman at ${base} — is 'foreman serve' running?`);
   }
-  const body = await res.json().catch(() => ({}));
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (err) {
+    // Same signal governs the body: a daemon that sent headers and stalled must not read as an empty answer.
+    if ((err as Error).name === 'TimeoutError') throw new Error(`daemon did not answer within ${timeoutMs / 1000} s`);
+    text = '';
+  }
+  let body: any;
+  try { body = JSON.parse(text); } catch { body = {}; }
   if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
   return body;
 }
