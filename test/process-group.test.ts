@@ -59,11 +59,32 @@ function withKill<T>(impl: (pid: number) => true, fn: () => T): { calls: Array<[
 }
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
 
-test('killGroup does not signal the group of a leader that has already exited (its pgid may be reused)', async () => {
+test('killGroup still signals the group of a leader that has exited, until a signal returns ESRCH; then it stops', async () => {
   const done = spawnGroup('true', [], { stdio: 'ignore' });
   await new Promise((r) => done.once('close', r));
-  const { calls } = withKill(() => true, () => killGroup(done));
-  assert.deepEqual(calls, []);
+  const first = withKill(() => true, () => killGroup(done));
+  assert.deepEqual(first.calls, [[-done.pid!, 'SIGKILL']], 'a live member may remain, so the group is signalled');
+  const second = withKill(() => { throw errno('ESRCH'); }, () => killGroup(done));
+  assert.equal(second.calls.length, 1, 'the group is still tried until it reports ESRCH');
+  const third = withKill(() => true, () => killGroup(done));
+  assert.deepEqual(third.calls, [], 'after ESRCH the group is gone and is never signalled again');
+});
+
+test('killGroup ends a grandchild that keeps running after its leader has exited', async () => {
+  const leader = spawnGroup('sh', ['-c', 'sleep 300 & echo $!'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  // The grandchild holds the pipe open, so wait for the pid line and for 'exit', not 'close'.
+  const gotPid = new Promise<number>((r) => leader.stdout!.once('data', (c: Buffer) => r(Number(c.toString().trim()))));
+  await new Promise((r) => leader.once('exit', r));
+  const grandchild = await gotPid;
+  try {
+    assert.ok(Number.isInteger(grandchild) && grandchild > 0);
+    assert.ok(alive(grandchild), 'the grandchild outlives the leader');
+    killGroup(leader);
+    for (let i = 0; i < 200 && alive(grandchild); i++) await sleep(10);
+    assert.equal(alive(grandchild), false, 'the orphaned member is reached');
+  } finally {
+    if (alive(grandchild)) process.kill(grandchild, 'SIGKILL');
+  }
 });
 
 test('killGroup treats ESRCH as already gone and does not throw', async () => {
