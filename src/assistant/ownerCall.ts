@@ -48,13 +48,6 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 /** The CLI is subscription-billed and hosted; it is never a local provider. */
 export const OWNER_PROVIDER = 'claude-cli';
 
-/**
- * One-shot Claude call through the `claude` CLI, deliberately NOT through the
- * broker: the broker routes local/hosted API models by alias and bills tokens,
- * while the Owner tier is a subscription-billed CLI model. `--output-format
- * json` makes the whole reply a single result envelope, so this stays a
- * request/response call with no streaming state machine.
- */
 /** The argv `ownerCall` hands the CLI. The env is the daemon's own (`spawnStreaming` is given none). */
 export function ownerCliArgs(prompt: string, model: string, maxTurns?: number): string[] {
   return [
@@ -70,6 +63,13 @@ export function ownerCliArgs(prompt: string, model: string, maxTurns?: number): 
   ];
 }
 
+/**
+ * One-shot Claude call through the `claude` CLI, deliberately NOT through the
+ * broker: the broker routes local/hosted API models by alias and bills tokens,
+ * while the Owner tier is a subscription-billed CLI model. `--output-format
+ * json` makes the whole reply a single result envelope, so this stays a
+ * request/response call with no streaming state machine.
+ */
 export async function ownerCall(prompt: string, opts: OwnerCallOptions = {}): Promise<OwnerCallResult> {
   if (!prompt.trim()) throw new OwnerCallError('spawn', 'prompt cannot be empty');
   // This lane spawns the hosted CLI directly and so never passes through the

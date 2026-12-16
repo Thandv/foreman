@@ -37,7 +37,7 @@ function ownerProbeArgv(): string[] {
   return [...argv, '--verbose'];
 }
 
-type Lane ={ name: string; argv: string[]; tools: string[]; env: NodeJS.ProcessEnv };
+type Lane = { name: string; argv: string[]; tools: string[]; env: NodeJS.ProcessEnv };
 const workerEnv = claudeWorkerEnv({ id: 'live-tool-isolation' });
 const worker = (extra: Partial<Parameters<typeof probeTask>[0]>) => {
   const task = probeTask({ role: 'dev', sensitivity: 'S1', ...extra });
