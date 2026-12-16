@@ -9,7 +9,7 @@ import { rig } from './schedRig.ts';
 test('a test cancelled at its timeout while a worker runs', { timeout: 1500 }, async (t) => {
   const r = rig(process.env['FIXTURE_RELEASE'] === '1' ? { signal: t.signal } : {});
   try {
-    r.store.addTask({ title: 'outlives the test', prompt: 'sleep 600', kind: 'general', runner: 'shell' });
+    r.store.addTask({ title: 'outlives the test', prompt: 'sleep 40', kind: 'general', runner: 'shell' });
     await r.sched.drain(600_000);
   } finally {
     await r.done();

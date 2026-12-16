@@ -47,7 +47,7 @@ function missingCommands(md: string, help: string): string[] {
 /** `FOREMAN_*` names in code spans (any `=value` stripped) that no source text contains. */
 function missingEnvVars(md: string, source: string): string[] {
   const names: string[] = [];
-  for (const c of spansAndLinks(md).code) for (const m of c.matchAll(/\bFOREMAN_[A-Z_]+/g)) names.push(m[0]);
+  for (const c of spansAndLinks(md).code) for (const m of c.matchAll(/\bFOREMAN_[A-Z0-9_]+/g)) names.push(m[0]);
   return [...new Set(names)].filter((n) => !new RegExp(`(?<![A-Za-z0-9_])${n}(?![A-Za-z0-9_])`).test(source));
 }
 
@@ -113,4 +113,6 @@ test('the STATUS.md checks report a missing path, script and command', () => {
   assert.deepEqual(missingEnvVars('Set `FOREMAN_SANDBOX`.', 'x FOREMAN_SANDBOX_MODE y'), ['FOREMAN_SANDBOX']);
   assert.deepEqual(missingEnvVars('Set `FOREMAN_SANDBOX`.', 'x FOREMAN_SANDBOX_MODE FOREMAN_SANDBOX;'), []);
   assert.deepEqual(missingEnvVars('Set `FOREMAN_SANDBOX`.', 'XFOREMAN_SANDBOX'), ['FOREMAN_SANDBOX']);
+  // a name with a digit is read whole, not cut at the digit
+  assert.deepEqual(missingEnvVars('Set `FOREMAN_V2`.', 'x FOREMAN_V2 y'), []);
 });
