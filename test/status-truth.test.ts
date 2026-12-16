@@ -48,7 +48,7 @@ function missingCommands(md: string, help: string): string[] {
 function missingEnvVars(md: string, source: string): string[] {
   const names: string[] = [];
   for (const c of spansAndLinks(md).code) for (const m of c.matchAll(/\bFOREMAN_[A-Z_]+/g)) names.push(m[0]);
-  return [...new Set(names)].filter((n) => !source.includes(n));
+  return [...new Set(names)].filter((n) => !new RegExp(`(?<![A-Za-z0-9_])${n}(?![A-Za-z0-9_])`).test(source));
 }
 
 /** The text of every file under src/, joined. */
@@ -109,4 +109,8 @@ test('the STATUS.md checks report a missing path, script and command', () => {
   assert.deepEqual(missingCommands(md, '  foreman serve\n'), ['zebra']);
   const env = md + ' Set `FOREMAN_ZEBRA_MODE=all` or `FOREMAN_SANDBOX`.';
   assert.deepEqual(missingEnvVars(env, 'x FOREMAN_SANDBOX y'), ['FOREMAN_ZEBRA_MODE']);
+  // a renamed variable must not match by prefix: the old name is missing when only the longer one exists
+  assert.deepEqual(missingEnvVars('Set `FOREMAN_SANDBOX`.', 'x FOREMAN_SANDBOX_MODE y'), ['FOREMAN_SANDBOX']);
+  assert.deepEqual(missingEnvVars('Set `FOREMAN_SANDBOX`.', 'x FOREMAN_SANDBOX_MODE FOREMAN_SANDBOX;'), []);
+  assert.deepEqual(missingEnvVars('Set `FOREMAN_SANDBOX`.', 'XFOREMAN_SANDBOX'), ['FOREMAN_SANDBOX']);
 });
