@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chat, resolveSpec } from '../src/models.ts';
-import { ownerCall } from '../src/assistant/ownerCall.ts';
+import { ownerCall, ownerCliArgs } from '../src/assistant/ownerCall.ts';
 import { ownerIsolationArgs } from '../src/runners/claudeIsolation.ts';
 
 /** A stand-in `claude` that writes one argv element per line to `argv.txt` and answers with a valid envelope. */
@@ -63,6 +63,12 @@ test('ownerCall starts the CLI with the isolation args and keeps its model and t
   assert.equal(valueAfter(argv, '--model'), 'claude-opus-5-5');
   assert.equal(valueAfter(argv, '--max-turns'), '2');
   assert.equal(valueAfter(argv, '--output-format'), 'json');
+});
+
+test('ownerCliArgs is the argv ownerCall sends', async () => {
+  const { bin, argvFile } = recordingCli();
+  await withBin(bin, () => ownerCall('judge this', { model: 'claude-opus-5-5', maxTurns: 2, cwd: path.dirname(bin) }));
+  assert.deepEqual(ownerCliArgs('judge this', 'claude-opus-5-5', 2), argvOf(argvFile));
 });
 
 test('the chat path through the claude CLI starts it with the isolation args and keeps --max-turns 3', async () => {
