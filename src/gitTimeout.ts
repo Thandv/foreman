@@ -2,7 +2,7 @@
 // would otherwise hang its caller forever and be orphaned; past the limit it is killed with SIGKILL and the caller
 // rejects with an error naming the subcommand only.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 120_000;
 
@@ -131,6 +131,37 @@ export function gitInGroup(args: readonly string[], opts: GitGroupOpts): Promise
       }
     }));
   });
+}
+
+/**
+ * The synchronous twin of gitInGroup, for the few lookups that must answer inline (they hold the event loop, so keep
+ * `timeout` short). git runs in its own process group with stdin and stderr ignored and stdout returned as text. Node's
+ * own spawnSync `timeout` kills git alone, leaving hook and helper grandchildren running; here, on the time limit or
+ * on output past maxBuffer, the whole group is SIGKILLed too. It throws like execFileSync: a timeout carries
+ * killed and signal (so `gitFailure` maps it), a failing exit carries status.
+ */
+export function gitSyncInGroup(
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; timeout: number; killSignal?: NodeJS.Signals },
+): string {
+  const r = spawnSync('git', [...args], {
+    cwd: opts.cwd, env: opts.env, detached: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: opts.maxBuffer ?? 1024 * 1024, ...gitTimeoutOpts(Infinity, opts.timeout),
+  } as SpawnSyncOptionsWithStringEncoding); // `detached` works for spawnSync but is missing from its typings
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  if (r.error && r.pid && (code === 'ETIMEDOUT' || code === 'ENOBUFS')) {
+    // git itself is dead by now; its group lives while any member does.
+    try { process.kill(-r.pid, opts.killSignal ?? 'SIGKILL'); } catch { /* already gone */ }
+  }
+  if (r.error) {
+    throw code === 'ETIMEDOUT'
+      ? Object.assign(r.error, { killed: true, signal: 'SIGKILL', timeoutMs: opts.timeout })
+      : r.error;
+  }
+  if (r.status !== 0) {
+    throw Object.assign(new Error(`git exited with ${r.status ?? r.signal}`), { status: r.status, signal: r.signal, stdout: r.stdout });
+  }
+  return r.stdout;
 }
 
 /** The subcommand of a git argv: the first word that is not an option or the value of -c / -C. */

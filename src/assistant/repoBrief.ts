@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../align/redact.ts';
 import { PINNED, pinnedEnv } from '../isolate.ts';
-import { gitTimeoutOpts } from '../gitTimeout.ts';
+import { gitSyncInGroup, gitTimeoutOpts } from '../gitTimeout.ts';
 
 /**
  * A zero-token snapshot of the target repo for the planner and the plan critic.
@@ -73,12 +72,10 @@ export function trackedListing(dir: string): string {
 function trackedFiles(root: string): string[] {
   try {
     // Pinned (isolate.ts): the reviewer's tree is a jail, whose config the worker can write; `ls-files` ran its core.fsmonitor.
-    const raw = execFileSync('git', ['-C', root, ...PINNED, 'ls-files', '-z'], {
+    const raw = gitSyncInGroup(['-C', root, ...PINNED, 'ls-files', '-z'], {
       env: pinnedEnv(),
-      encoding: 'utf8',
       ...gitTimeoutOpts(5_000), // synchronous: it holds the event loop
       maxBuffer: 16 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
     });
     return raw.split('\0').filter(Boolean).sort();
   } catch {
