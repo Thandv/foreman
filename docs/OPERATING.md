@@ -79,6 +79,16 @@ Set `FOREMAN_DEBUG=1` in the daemon's environment (in the launchd plist's `Envir
    you want to decide yourself (then `approve` or `reject` it at the gate). When it is wrong and not worth another
    attempt, leave it: a `failed` task is already closed, and `reject` does not apply to it.
 
+## The daemon's lifecycle and exit codes
+
+`foreman serve` exits 0 after a SIGINT, SIGTERM or SIGHUP (an orderly stop: in-flight work is drained, the lock is released;
+in-flight merges, then runs, get up to a minute each; past that it says so, kills the runs' process groups and exits
+anyway), 1 when it refuses to start (sandbox self-test, a held lock, a port in use) and 1 after an uncaught
+exception, also one that arrives during a signal's stop. It records the first uncaught exception as an `error` event and
+then stops the same orderly way (`src/daemonGuard.ts`; the lifecycle itself is `src/daemon.ts`; both are protected paths); the next ten are only written to stderr. An unhandled promise
+rejection does not stop it: it is written to stderr, recorded as an `error` event at most once a minute per message (the next
+record carries the count it suppressed), and the daemon keeps running.
+
 ## Load
 
 - `FOREMAN_MAX_WORKERS` (default 4) is how many tasks run at once.

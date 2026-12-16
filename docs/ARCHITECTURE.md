@@ -178,6 +178,11 @@ The forged-tool catalog is not under the home: it is `toolbox/` in the repo (`FO
 
 Not every entry exists on a fresh install: the module that uses a path creates it, so this list is where the code writes, not a promise that all are present.
 
+## Why built-ins only
+
+The original plan specified pnpm + Fastify + better-sqlite3. Node ships stable `node:sqlite`, a test runner and
+TS type-stripping, so the same architecture is built on built-ins.
+
 ## Protected paths
 
 `PROTECTED_PATHS` in `src/security/coreGuard.ts` lists the files a self-improvement run may not change:
