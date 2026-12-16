@@ -44,6 +44,22 @@ function missingCommands(md: string, help: string): string[] {
   return [...new Set(names)].filter((n) => !known.has(n));
 }
 
+/** `FOREMAN_*` names in code spans (any `=value` stripped) that no source text contains. */
+function missingEnvVars(md: string, source: string): string[] {
+  const names: string[] = [];
+  for (const c of spansAndLinks(md).code) for (const m of c.matchAll(/\bFOREMAN_[A-Z_]+/g)) names.push(m[0]);
+  return [...new Set(names)].filter((n) => !source.includes(n));
+}
+
+/** The text of every file under src/, joined. */
+function srcText(): string {
+  const parts: string[] = [];
+  for (const f of fs.readdirSync(path.join(root, 'src'), { recursive: true, withFileTypes: true })) {
+    if (f.isFile()) parts.push(fs.readFileSync(path.join(f.parentPath, f.name), 'utf8'));
+  }
+  return parts.join('\n');
+}
+
 const status = fs.readFileSync(path.join(root, 'STATUS.md'), 'utf8');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
 const helpText = (): string => execFileSync(process.execPath, [path.join(root, 'src', 'cli.ts'), 'help'], { encoding: 'utf8' });
@@ -59,6 +75,11 @@ test('STATUS.md names only npm scripts that package.json defines', () => {
 
 test('STATUS.md names only foreman commands that the CLI usage lists', () => {
   assert.deepEqual(missingCommands(status, helpText()), []);
+});
+
+test('STATUS.md names only FOREMAN_ environment variables that src/ uses', () => {
+  assert.ok(/`FOREMAN_[A-Z_]+/.test(status), 'STATUS.md cites at least one variable');
+  assert.deepEqual(missingEnvVars(status, srcText()), []);
 });
 
 test('README links STATUS.md and STATUS.md has its sections', () => {
@@ -86,4 +107,6 @@ test('the STATUS.md checks report a missing path, script and command', () => {
   assert.deepEqual(missingPaths(md, root), ['gone/file.ts', 'docs/nope.md']);
   assert.deepEqual(missingScripts(md, pkg.scripts), ['zebra']);
   assert.deepEqual(missingCommands(md, '  foreman serve\n'), ['zebra']);
+  const env = md + ' Set `FOREMAN_ZEBRA_MODE=all` or `FOREMAN_SANDBOX`.';
+  assert.deepEqual(missingEnvVars(env, 'x FOREMAN_SANDBOX y'), ['FOREMAN_ZEBRA_MODE']);
 });
