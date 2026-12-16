@@ -94,7 +94,8 @@ test('killGroup treats ESRCH as already gone and does not throw', async () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]![0], -leader.pid!);
   } finally {
-    killGroup(leader);
+    // killGroup now treats the mocked ESRCH as the end of this group, so end the real one directly.
+    process.kill(-leader.pid!, 'SIGKILL');
   }
 });
 
