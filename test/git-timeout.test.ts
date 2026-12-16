@@ -179,15 +179,20 @@ test('every git process src/ starts carries gitTimeoutOpts', () => {
   for (const rel of fs.readdirSync(src, { recursive: true }) as string[]) {
     if (!rel.endsWith('.ts')) continue;
     const text = fs.readFileSync(path.join(src, rel), 'utf8');
-    // gitInGroup's own spawn is the one named exception: it enforces its required `timeout` on a timer of its own.
-    const own = rel === 'gitTimeout.ts' ? 'spawn' : null;
+    // The one named exception: the spawn inside gitInGroup's body, which enforces its required `timeout` on a timer of
+    // its own. Any other bare git spawn, even elsewhere in gitTimeout.ts, or a second one in gitInGroup, is reported.
+    const fnStart = rel === 'gitTimeout.ts' ? text.indexOf('export function gitInGroup(args: readonly string[], opts: GitGroupOpts): Promise<{ stdout: string | Buffer') : -1;
+    const fnEnd = fnStart < 0 ? -1 : text.indexOf('\n}\n', fnStart);
+    let allowed = 1;
     for (const m of text.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync|exec|execGit|execBuf)\(\s*'git'|(?<!function )\bgitInGroup\(/g)) {
-      if (own && m[0].startsWith(own)) continue;
+      if (m[0].startsWith('spawn(') && fnStart >= 0 && m.index > fnStart && m.index < fnEnd && allowed-- > 0) continue;
       let depth = 0;
       let end = m.index + m[0].indexOf('(');
       do depth += text[end] === '(' ? 1 : text[end] === ')' ? -1 : 0; while (depth > 0 && ++end < text.length);
       if (!text.slice(m.index, end).includes('gitTimeoutOpts(')) bare.push(`${rel}:${text.slice(0, m.index).split('\n').length}`);
     }
+    // The exception must be used: gitInGroup's spawn has to be found, written with the literal 'git'.
+    if (rel === 'gitTimeout.ts' && allowed !== 0) bare.push(`${rel}: no spawn('git', ...) found inside gitInGroup`);
   }
   assert.deepEqual(bare, []);
 });
