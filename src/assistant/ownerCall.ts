@@ -55,6 +55,21 @@ export const OWNER_PROVIDER = 'claude-cli';
  * json` makes the whole reply a single result envelope, so this stays a
  * request/response call with no streaming state machine.
  */
+/** The argv `ownerCall` hands the CLI. The env is the daemon's own (`spawnStreaming` is given none). */
+export function ownerCliArgs(prompt: string, model: string, maxTurns?: number): string[] {
+  return [
+    '-p', prompt,
+    '--output-format', 'json',
+    '--model', model,
+    '--max-turns', String(Math.max(1, Math.trunc(maxTurns ?? 5))),
+    // The owner lane is offered no tools, no MCP servers and no user settings
+    // or CLAUDE.md (see ownerIsolationArgs). Every caller — the planner, the
+    // gate, a reviewer — hands over a self-contained prompt and wants a
+    // judgement about what is IN it, not an agent that goes looking for more.
+    ...ownerIsolationArgs(),
+  ];
+}
+
 export async function ownerCall(prompt: string, opts: OwnerCallOptions = {}): Promise<OwnerCallResult> {
   if (!prompt.trim()) throw new OwnerCallError('spawn', 'prompt cannot be empty');
   // This lane spawns the hosted CLI directly and so never passes through the
@@ -94,17 +109,7 @@ export async function ownerCall(prompt: string, opts: OwnerCallOptions = {}): Pr
       latencyMs: Date.now() - startedAt,
     });
   };
-  const args = [
-    '-p', prompt,
-    '--output-format', 'json',
-    '--model', model,
-    '--max-turns', String(Math.max(1, Math.trunc(opts.maxTurns ?? 5))),
-    // The owner lane is offered no tools, no MCP servers and no user settings
-    // or CLAUDE.md (see ownerIsolationArgs). Every caller — the planner, the
-    // gate, a reviewer — hands over a self-contained prompt and wants a
-    // judgement about what is IN it, not an agent that goes looking for more.
-    ...ownerIsolationArgs(),
-  ];
+  const args = ownerCliArgs(prompt, model, opts.maxTurns);
 
   // Own controller so a timeout is distinguishable from the caller's abort.
   const controller = new AbortController();

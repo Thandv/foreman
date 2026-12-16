@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { claudeCodeSpec, workerToolSet } from '../src/runners/cliRunners.ts';
-import { claudeWorkerEnv, ownerIsolationArgs } from '../src/runners/claudeIsolation.ts';
+import { claudeWorkerEnv } from '../src/runners/claudeIsolation.ts';
+import { ownerCliArgs } from '../src/assistant/ownerCall.ts';
 import { clearPlaybookCache } from '../src/playbooks.ts';
 import { probeTask } from '../src/types.ts';
 
@@ -27,14 +28,23 @@ if (probe.error || probe.status !== 0) {
 process.env['FOREMAN_PLAYBOOKS_DIR'] ??= path.resolve('playbooks');
 clearPlaybookCache();
 
-type Lane = { name: string; argv: string[]; tools: string[]; env: NodeJS.ProcessEnv };
+// The owner argv is the one ownerCall sends (ownerCliArgs), with only the output format swapped to stream-json
+// (plus --verbose, which it needs) so the init event can be read. The owner env is process.env: ownerCall passes none.
+function ownerProbeArgv(): string[] {
+  const argv = ownerCliArgs(PROMPT, 'haiku');
+  const i = argv.indexOf('--output-format');
+  argv[i + 1] = 'stream-json';
+  return [...argv, '--verbose'];
+}
+
+type Lane ={ name: string; argv: string[]; tools: string[]; env: NodeJS.ProcessEnv };
 const workerEnv = claudeWorkerEnv({ id: 'live-tool-isolation' });
 const worker = (extra: Partial<Parameters<typeof probeTask>[0]>) => {
   const task = probeTask({ role: 'dev', sensitivity: 'S1', ...extra });
   return { argv: claudeCodeSpec.buildArgs(PROMPT, [], task), tools: workerToolSet(task) };
 };
 const lanes: Lane[] = [
-  { name: 'owner', argv: ['-p', PROMPT, '--output-format', 'stream-json', '--verbose', ...ownerIsolationArgs()], tools: [], env: process.env },
+  { name: 'owner', argv: ownerProbeArgv(), tools: [], env: process.env },
   { name: 'worker (no web)', ...worker({ playbook: 'software' }), env: workerEnv },
   { name: 'worker (web)', ...worker({ role: 'assistant', playbook: 'research' }), env: workerEnv },
 ];
