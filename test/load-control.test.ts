@@ -112,6 +112,28 @@ test('stop() logs a kill error other than ESRCH, and still stops the remaining b
   }
 });
 
+test('stop() still ends a grandchild whose burner leader already exited', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'load-control-'));
+  const bfile = path.join(dir, 'burners');
+  // The shell records its pid and the grandchild's, then exits, leaving the sleep running in the group.
+  const orphaning = { cmd: 'sh', args: ['-c', `sleep 300 & echo $$ $! >> '${bfile}'`] };
+  const ctl = createLoadControl(orphaning, standIn(path.join(dir, 'unused')), () => {});
+  try {
+    ctl.spawnBurners(1);
+    const [, grandchild] = await pidsFrom(bfile, 1);
+    const leader = ctl.running[0]!;
+    for (let i = 0; i < 500 && leader.exitCode === null && leader.signalCode === null; i++) await sleep(10);
+    assert.notEqual(leader.exitCode, null, 'the leader has exited');
+    assert.ok(alive(grandchild!), 'the orphaned grandchild still runs');
+    ctl.stop('test');
+    assert.equal(await allGone([grandchild!]), true, 'stop() reached the orphan');
+  } finally {
+    ctl.stop('cleanup');
+    reap(bfile);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('stop() with no verify child running still ends the burners and their grandchildren', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'load-control-'));
   const bfile = path.join(dir, 'burners');

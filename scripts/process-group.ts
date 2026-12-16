@@ -7,21 +7,30 @@ export function spawnGroup(cmd: string, args: string[], opts: SpawnOptions = {})
   return spawn(cmd, args, { ...opts, detached: true });
 }
 
+// Children whose group a signal found empty (ESRCH): never signalled again.
+const gone = new WeakSet<ChildProcess>();
+
 /**
  * Signal the child's whole process group. Only a positive pid of a child we spawned is ever signalled.
  *
- * Once the leader has exited its pgid may be reused by an unrelated group, so a leader that has exited is not
- * signalled (child.kill() skips exited children for the same reason). The cost: anything the leader left running
- * after it exited is not reached; stop() kills while the leader is still alive.
- * ESRCH (the group is gone) is silent; any other error, such as EPERM, is thrown to the caller.
+ * The leader exiting does not end the group: orphaned members (a burner's helpers whose shell died) keep it alive,
+ * and POSIX does not let its id be reused while any process is still in it, so the group stays signallable after
+ * the leader exits, until a signal returns ESRCH. ESRCH marks the group gone and it is not signalled again.
+ * ESRCH is silent; any other error, such as EPERM, is thrown to the caller.
+ *
+ * Residual window: once the last member is gone the id is free, and if an unrelated process group takes it before
+ * the first ESRCH, this signals that group. The window opens when libuv reaps the leader (so for a leader that was
+ * the only member, from that instant) and Node sets exitCode/signalCode only afterwards, so exitCode cannot close
+ * it; a caller should stop its children promptly rather than long after they exit.
  */
 export function killGroup(child: ChildProcess, signal: NodeJS.Signals = 'SIGKILL'): void {
   const pid = child.pid;
   if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return;
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (gone.has(child)) return;
   try {
     process.kill(-pid, signal);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
+    gone.add(child);
   }
 }
