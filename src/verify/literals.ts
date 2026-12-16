@@ -1,8 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PINNED, pinnedEnv } from '../isolate.ts';
-import { gitInGroup, gitTimeoutOpts } from '../gitTimeout.ts';
+import { gitInGroup, gitSyncInGroup, gitTimeoutOpts } from '../gitTimeout.ts';
 
 /**
  * A review that fails work can demand a test that scans source for an exact
@@ -53,7 +52,7 @@ function sourceTexts(dir: string): string[] {
   let listing: string;
   try {
     // Pinned (isolate.ts): `dir` is a jail, whose config the worker can write; `ls-files` ran its core.fsmonitor.
-    listing = execFileSync('git', LS_ARGS, { cwd: dir, env: pinnedEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts() });
+    listing = gitSyncInGroup(LS_ARGS, { cwd: dir, env: pinnedEnv(), maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts() });
   } catch {
     return [];
   }

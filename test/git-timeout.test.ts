@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { pinnedGit } from '../src/isolate.ts';
-import { gitInGroup, gitSubcommand, gitTimeoutMs, gitTimeoutOpts, timedGit } from '../src/gitTimeout.ts';
+import { gitInGroup, gitSyncInGroup, gitSubcommand, gitTimeoutMs, gitTimeoutOpts, timedGit } from '../src/gitTimeout.ts';
 
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -173,6 +173,52 @@ test('gitInGroup puts a bounded stderr excerpt in the message of a failing run',
   }
 });
 
+test('gitSyncInGroup kills the whole group at the limit: a grandchild holding stdout is gone and the call throws', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-sync-group-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const pidFile = path.join(dir, 'grandchild.pid');
+    const fake = path.join(bin, 'git');
+    fs.writeFileSync(fake, `#!/bin/sh\n[ -n "$FAKE_GIT_WARM" ] && exit 0\nsleep 30 &\necho $! > "${pidFile}"\nwait\n`, { mode: 0o755 });
+    execFileSync(fake, [], { env: { ...process.env, FAKE_GIT_WARM: '1' } });
+    const t0 = Date.now();
+    let err: (Error & { killed?: boolean; signal?: string }) | null = null;
+    try {
+      gitSyncInGroup(['ls-files'], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env['PATH']}` }, ...gitTimeoutOpts(Infinity, 400) });
+    } catch (e) { err = e as Error; }
+    assert.ok(err, 'the call threw');
+    assert.equal(err.killed, true);
+    assert.equal(err.signal, 'SIGKILL');
+    assert.ok(Date.now() - t0 < 20_000, `returned in ${Date.now() - t0}ms (the grandchild sleeps 30 s)`);
+    assert.ok(fs.existsSync(pidFile), 'the fake git started its grandchild before the limit (machine too loaded?)');
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(pid > 1);
+    const deadline = Date.now() + 2000;
+    while (alive(pid) && Date.now() < deadline) execFileSync('sleep', ['0.05']);
+    const survived = alive(pid);
+    if (survived) process.kill(pid, 'SIGKILL');
+    assert.equal(survived, false, 'the grandchild is gone');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gitSyncInGroup returns stdout of a normal run and throws with the exit status on a failing one', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-sync-ok-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    assert.equal(gitSyncInGroup(['rev-parse', '--is-inside-work-tree'], { cwd: dir, ...gitTimeoutOpts() }).trim(), 'true');
+    let err: (Error & { status?: number | null; killed?: boolean }) | null = null;
+    try { gitSyncInGroup(['rev-parse', '--verify', 'nope^{commit}'], { cwd: dir, ...gitTimeoutOpts() }); } catch (e) { err = e as Error; }
+    assert.ok(err, 'the call threw');
+    assert.equal(err.status, 128);
+    assert.notEqual(err.killed, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('every git process src/ starts carries gitTimeoutOpts', () => {
   const src = path.join(import.meta.dirname, '..', 'src');
   const bare: string[] = [];
@@ -184,7 +230,7 @@ test('every git process src/ starts carries gitTimeoutOpts', () => {
     const fnStart = rel === 'gitTimeout.ts' ? text.indexOf('export function gitInGroup(args: readonly string[], opts: GitGroupOpts): Promise<{ stdout: string | Buffer') : -1;
     const fnEnd = fnStart < 0 ? -1 : text.indexOf('\n}\n', fnStart);
     let allowed = 1;
-    for (const m of text.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync|exec|execGit|execBuf)\(\s*'git'|(?<!function )\bgitInGroup\(/g)) {
+    for (const m of text.matchAll(/\b(?:execFile|execFileSync|spawn|spawnSync|exec|execGit|execBuf)\(\s*'git'|(?<!function )\bgit(?:Sync)?InGroup\(/g)) {
       if (m[0].startsWith('spawn(') && fnStart >= 0 && m.index > fnStart && m.index < fnEnd && allowed-- > 0) continue;
       let depth = 0;
       let end = m.index + m[0].indexOf('(');
