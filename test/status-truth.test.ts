@@ -70,6 +70,17 @@ test('README links STATUS.md and STATUS.md has its sections', () => {
   assert.match(status, /git log --oneline @\{u\}\.\./);
 });
 
+test('STATUS.md states the sandbox modes, the default, the token requirement and the follow-ups', () => {
+  for (const mode of ['`off`', '`tests` (the default)', '`all`']) assert.ok(status.includes(mode), mode);
+  assert.match(status, /unconfined by default/);
+  assert.match(status, /claude setup-token/);
+  assert.match(status, /FOREMAN_SANDBOX=all/);
+  for (const h of ['Last landed', 'Worker sandbox: the main open risk', 'Open limitations and follow-ups']) {
+    assert.match(status, new RegExp(`^## ${h}$`, 'm'), h);
+  }
+  assert.doesNotMatch(status, /\/Users\/|\/home\/|\bPR #?\d+|\bt_[0-9a-f]{10}\b/, 'no private paths or daily-changing ids');
+});
+
 test('the STATUS.md checks report a missing path, script and command', () => {
   const md = 'See `docs/nope.md`, [x](gone/file.ts), `npm run zebra`, `foreman zebra <id>`.';
   assert.deepEqual(missingPaths(md, root), ['gone/file.ts', 'docs/nope.md']);
