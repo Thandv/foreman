@@ -2,18 +2,17 @@ import './env.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { Store } from '../src/queue.ts';
-import { Scheduler, type SchedulerOptions } from '../src/scheduler.ts';
-import { Broker } from '../src/budget.ts';
+import { Scheduler } from '../src/scheduler.ts';
 import { hardHumanReason, reviewHolds } from '../src/gate.ts';
 import { collectDebrief, classifyFailure } from '../src/debrief.ts';
 import { behindMain, failuresAllChangedOnMain, gateTimeout, namesFailingTest } from '../src/verify/gateOutcome.ts';
 import type { TestResult } from '../src/verify/tests.ts';
 import type { Task } from '../src/types.ts';
 import { HandFiredDeadline } from './fakeclock.ts';
+import { rig, tmp, git, fixtureRepo } from './helpers/schedRig.ts';
 
 // Review round 1 on the gate-timeout / behind-main / nothing-to-change parks (test/gate-env.test.ts). What each test
 // here holds is a path the first round left open: a hold that lived only in the park note, a `git log` that ran a
@@ -21,53 +20,6 @@ import { HandFiredDeadline } from './fakeclock.ts';
 // a "main changed it" park for a test file the ticket itself broke, and a debrief that no longer saw a gate timeout.
 
 const HANG = { timeout: 120_000 };
-const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-const git = (dir: string, args: string[], input?: string): string =>
-  execFileSync('git', args, { cwd: dir, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-
-function fixtureRepo(): string {
-  const dir = tmp('foreman-gateenv-r1-repo-');
-  git(dir, ['init', '-q']);
-  git(dir, ['config', 'user.email', 'test@example.com']);
-  git(dir, ['config', 'user.name', 'Test']);
-  fs.mkdirSync(path.join(dir, 'test'));
-  fs.writeFileSync(path.join(dir, 'src.txt'), 'base\n');
-  fs.writeFileSync(path.join(dir, 'test', 'a.test.js'), '// a\n');
-  git(dir, ['add', '-A']);
-  git(dir, ['commit', '-qm', 'base']);
-  return dir;
-}
-
-interface Rig { store: Store; sched: Scheduler; repo: string; scratch: string; reviews: () => number; done: () => Promise<void> }
-
-/** A scheduler whose reviewer is a stub: its first answer is provisional when `provisionalFirst`, every other a plain pass. */
-function rig(opts: SchedulerOptions & { provisionalFirst?: boolean } = {}): Rig {
-  const repo = fixtureRepo();
-  const scratch = tmp('foreman-gateenv-r1-');
-  const store = new Store(':memory:');
-  let reviews = 0;
-  const { provisionalFirst, ...rest } = opts;
-  const sched = new Scheduler(store, {
-    tickMs: 5,
-    maxWorkers: 1,
-    broker: new Broker(store, { guardResidency: false, fitsFn: async () => true }),
-    verify: async ({ task, runId }) => {
-      reviews++;
-      return store.addVerdict({ runId, taskId: task.id, verdict: 'pass', disagreement: false, council: [], provisional: Boolean(provisionalFirst) && reviews === 1 });
-    },
-    ...rest,
-  });
-  return {
-    store, sched, repo, scratch,
-    reviews: () => reviews,
-    done: async () => {
-      await sched.stop();
-      store.close();
-      fs.rmSync(repo, { recursive: true, force: true });
-      fs.rmSync(scratch, { recursive: true, force: true });
-    },
-  };
-}
 
 /** A test command whose n-th call runs the n-th list of shell lines. */
 function gateScript(scratch: string, plan: string[][]): { cmd: string; calls: () => number } {
@@ -327,14 +279,14 @@ test('the first gate run is still the run\'s own time: only the re-run stops the
   }
 });
 
-test('a failing test file the ticket itself changed is the ticket\'s to repair, even when main changed it too', HANG, async () => {
+test('a failing test file the ticket itself changed is the ticket\'s to repair, even when main changed it too', HANG, async (t) => {
   const behind = { commits: 1, testCommits: 1, testPaths: ['test/a.test.js'] };
   const output = 'not ok 1 - test/a.test.js\n  ---\n  location: \'/jail/test/a.test.js:1:1\'\n  ...';
   assert.equal(failuresAllChangedOnMain(output, '/jail', behind), true);
   assert.equal(failuresAllChangedOnMain(output, '/jail', behind, ['src.txt']), true, 'the ticket changed something else');
   assert.equal(failuresAllChangedOnMain(output, '/jail', behind, ['test/a.test.js']), false, 'the ticket changed the failing file');
 
-  const r = rig();
+  const r = rig({ signal: t.signal }); // a timeout cancels this test mid-drain: its finally never runs, so the rig releases on the abort
   try {
     const fail = ['echo "not ok 1 - test/a.test.js"', 'echo "  ---"', 'echo "  location: \'$PWD/test/a.test.js:1:1\'"', 'echo "  ..."', 'exit 1'];
     const gate = gateScript(r.scratch, [fail, PASS]);
@@ -463,4 +415,38 @@ test('what a suite prints while Foreman is killing it at the bound does not make
     else process.env['FOREMAN_TEST_TIMEOUT_MIN'] = before;
     await r.done();
   }
+});
+
+/** A process that runs a test cancelled at its timeout (test/helpers/timedOutRigFixture.ts): did it end by itself? */
+function runFixture(release: boolean, boundMs: number): Promise<{ code: number | null; killed: boolean; out: string }> {
+  return new Promise((resolve, reject) => {
+    const fixture = path.join(import.meta.dirname, 'helpers', 'timedOutRigFixture.ts');
+    // Its own TMPDIR: a fixture killed at the bound never runs its exit hook, so what it made is removed here.
+    const scratch = tmp('foreman-gateenv-fixture-');
+    const child = spawn(process.execPath, [fixture], {
+      env: { ...process.env, TMPDIR: scratch, FIXTURE_RELEASE: release ? '1' : '0' }, stdio: ['ignore', 'pipe', 'ignore'], detached: true,
+    });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+    const end = (): void => fs.rmSync(scratch, { recursive: true, force: true });
+    let killed = false;
+    const bound = setTimeout(() => {
+      killed = true;
+      try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+    }, boundMs);
+    child.on('error', (e) => { clearTimeout(bound); end(); reject(e); });
+    child.on('close', (code) => { clearTimeout(bound); end(); resolve({ code, killed, out }); });
+  });
+}
+
+test('a test cancelled at its timeout releases its scheduler and worker pipes, so the file\'s process exits', { timeout: 180_000 }, async () => {
+  // The fixture is a test built on the same rig() as the line-330 test, cancelled at its timeout while a worker runs.
+  // A generous bound for the released case (a cold start under load is slow); a hang is what it must not show.
+  const released = await runFixture(true, 90_000);
+  assert.equal(released.killed, false, `the process ended by itself, with no open handle holding it (output: ${released.out})`);
+  assert.equal(released.code, 1, 'the cancelled test is reported as failed and the process exits');
+  assert.match(released.out, /released/, 'the rig\'s done() ran and settled on the abort');
+  // The rig: with no release, the same cancelled test leaves the worker's pipes and the tick timer open.
+  const leaked = await runFixture(false, 20_000);
+  assert.equal(leaked.killed, true, 'the rig: with no release, the cancelled test leaves the process alive');
 });
