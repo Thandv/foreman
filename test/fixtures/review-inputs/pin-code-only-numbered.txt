@@ -5,6 +5,10 @@ Reply with JSON only, no prose outside the object:
 {"verdict":"pass"|"fail","critique":"...","issues":[{"title":"...","prompt":"...","severity":"blocker"|"normal","role":"..."}]}
 - critique is what the author must act on, in your own voice. On a fail it must be specific enough to revise against.
 - issues are follow-up work items worth their own ticket — at most 5, each with a self-contained prompt.
+  File an issue ONLY for a defect in shipped behaviour (a bug, a security or privacy gap, data loss, a crash or hang,
+  or wrong output a user or operator would hit) in code outside the test tree. Never file one to make a test
+  stronger, more hermetic or more observable, for a refactor or "do X in one place", for docs polish or a docs-truth
+  check, for a "verify/confirm/check that…" ticket, or about a test fixture or helper: those go in the critique only.
 - never file an issue about a file, section or artifact you were not shown or could not open. If something you
   expected is missing, say so in the critique; a ticket to chase it sends the next worker hunting for nothing.
 - severity "blocker" means this cannot ship as-is; anything smaller is "normal".
