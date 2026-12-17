@@ -28,17 +28,17 @@ export interface Rig { store: Store; sched: Scheduler; repo: string; scratch: st
 
 /**
  * A scheduler whose reviewer is a stub: its first answer is provisional when `provisionalFirst`, every other a plain pass.
- * With `signal` (a test's `t.signal`), done() also runs when the signal aborts: node:test aborts it at the test's
+ * Given the test's context `t`, done() also runs when `t.signal` aborts: node:test aborts it at the test's
  * timeout but leaves the body awaiting, so the body's own `finally { r.done() }` never runs and the scheduler's timer
  * and its worker's pipes would keep the file's process alive.
  */
-export function rig(opts: SchedulerOptions & { provisionalFirst?: boolean; signal?: AbortSignal } = {}): Rig {
+export function rig(opts: SchedulerOptions & { provisionalFirst?: boolean } = {}, t?: { signal: AbortSignal }): Rig {
   const repo = fixtureRepo();
   const scratch = tmp('foreman-gateenv-r1-');
   const store = new Store(':memory:');
   let reviews = 0;
   let released: Promise<void> | null = null; // done() is safe twice: the body's finally and an abort may both call it
-  const { provisionalFirst, signal, ...rest } = opts;
+  const { provisionalFirst, ...rest } = opts;
   const sched = new Scheduler(store, {
     tickMs: 5,
     maxWorkers: 1,
@@ -55,6 +55,6 @@ export function rig(opts: SchedulerOptions & { provisionalFirst?: boolean; signa
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(scratch, { recursive: true, force: true });
   })());
-  if (signal) releaseOnAbort(signal, done);
+  if (t) releaseOnAbort(t.signal, done);
   return { store, sched, repo, scratch, reviews: () => reviews, done };
 }
