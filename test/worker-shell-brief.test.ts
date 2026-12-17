@@ -29,6 +29,14 @@ test('the brief never sends a worker to write a package.json script to run a too
   }
 });
 
+test('the brief names Monitor and TaskStop, which a worker uses to watch and stop its own background runs', () => {
+  delete process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
+  for (const suiteCmd of ['npm run verify', null]) {
+    const brief = shellBrief({ runner: 'claude-code', testCmd: suiteCmd }, suiteCmd);
+    assert.match(brief, /Monitor and TaskStop watch and stop a command you started with run_in_background/, `${suiteCmd}`);
+  }
+});
+
 test('with no test command the brief says so plainly and never sends the worker to run a suite; a detected one is a suite', () => {
   delete process.env['FOREMAN_CLAUDE_ALLOWED_TOOLS'];
   const none = shellBrief({ runner: 'claude-code', testCmd: null }, null);
