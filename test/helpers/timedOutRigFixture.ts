@@ -6,10 +6,12 @@ import '../env.ts';
 import test from 'node:test';
 import { rig } from './schedRig.ts';
 
-test('a test cancelled at its timeout while a worker runs', { timeout: 1500 }, async (t) => {
+test('a test cancelled at its timeout while a worker runs', { timeout: 6000 }, async (t) => {
   const r = rig({}, process.env['FIXTURE_RELEASE'] === '1' ? t : undefined);
   try {
-    r.store.addTask({ title: 'outlives the test', prompt: 'sleep 300', kind: 'general', runner: 'shell' });
+    // The worker leads its own process group, so the parent's group kill misses it: it writes its pid for the parent.
+    const pidFile = process.env['FIXTURE_PIDFILE']!;
+    r.store.addTask({ title: 'outlives the test', prompt: `echo $$ > '${pidFile}'; exec sleep 300`, kind: 'general', runner: 'shell' });
     await r.sched.drain(600_000);
   } finally {
     await r.done();
