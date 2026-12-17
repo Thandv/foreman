@@ -418,25 +418,43 @@ test('what a suite prints while Foreman is killing it at the bound does not make
 });
 
 /** A process that runs a test cancelled at its timeout (test/helpers/timedOutRigFixture.ts): did it end by itself? */
-function runFixture(release: boolean, boundMs: number): Promise<{ code: number | null; killed: boolean; out: string }> {
+function runFixture(release: boolean, boundMs: number): Promise<{ code: number | null; killed: boolean; out: string; workerPid: number }> {
   return new Promise((resolve, reject) => {
     const fixture = path.join(import.meta.dirname, 'helpers', 'timedOutRigFixture.ts');
     // Its own TMPDIR: a fixture killed at the bound never runs its exit hook, so what it made is removed here.
     const scratch = tmp('foreman-gateenv-fixture-');
+    const pidFile = path.join(scratch, 'worker.pid');
     const child = spawn(process.execPath, [fixture], {
-      env: { ...process.env, TMPDIR: scratch, FIXTURE_RELEASE: release ? '1' : '0' }, stdio: ['ignore', 'pipe', 'ignore'], detached: true,
+      env: { ...process.env, TMPDIR: scratch, FIXTURE_RELEASE: release ? '1' : '0', FIXTURE_PIDFILE: pidFile }, stdio: ['ignore', 'pipe', 'ignore'], detached: true,
     });
     let out = '';
     child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-    const end = (): void => fs.rmSync(scratch, { recursive: true, force: true });
+    // The worker is detached into its own group, which the kill of the fixture's group misses: it is killed here too.
+    const end = (): number => {
+      const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : 0;
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+      }
+      fs.rmSync(scratch, { recursive: true, force: true });
+      return pid;
+    };
     let killed = false;
     const bound = setTimeout(() => {
       killed = true;
       try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
     }, boundMs);
     child.on('error', (e) => { clearTimeout(bound); end(); reject(e); });
-    child.on('close', (code) => { clearTimeout(bound); end(); resolve({ code, killed, out }); });
+    child.on('close', (code) => { clearTimeout(bound); resolve({ code, killed, out, workerPid: end() }); });
   });
+}
+
+/** Whether a pid still names a process (a killed child of ours may linger a moment as it is reaped). */
+async function gone(pid: number): Promise<boolean> {
+  for (let i = 0; i < 50; i++) {
+    try { process.kill(pid, 0); } catch { return true; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
 }
 
 test('a test cancelled at its timeout releases its scheduler and worker pipes, so the file\'s process exits', { timeout: 180_000 }, async () => {
@@ -449,4 +467,9 @@ test('a test cancelled at its timeout releases its scheduler and worker pipes, s
   // The rig: with no release, the same cancelled test leaves the worker's pipes and the tick timer open.
   const leaked = await runFixture(false, 20_000);
   assert.equal(leaked.killed, true, 'the rig: with no release, the cancelled test leaves the process alive');
+  // The worker ('sleep 300') is in its own process group, which killing the fixture's group does not reach: no run
+  // of this test may leave it behind for ten minutes.
+  assert.ok(released.workerPid > 0 && leaked.workerPid > 0, `the rig: each fixture worker wrote its pid (released ${released.workerPid}, leaked ${leaked.workerPid})`);
+  assert.equal(await gone(leaked.workerPid), true, 'the worker of the killed fixture is still running');
+  assert.equal(await gone(released.workerPid), true, 'the worker of the released fixture is still running');
 });
