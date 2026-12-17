@@ -63,9 +63,9 @@ const ownerHold = (store: Store, task: Task): string | null =>
 // The tickets below are created with the gate left to the human, so no scheduler here can ever call an owner model;
 // the hold is asked of the same ticket as an opted-in one (ownerHold).
 
-test('a gate that timed out twice stays a person\'s after a re-check has written a pass and cleared the park note', HANG, async () => {
+test('a gate that timed out twice stays a person\'s after a re-check has written a pass and cleared the park note', HANG, async (tc) => {
   for (const mergeOnApprove of [false, true]) {
-    const r = rig({ provisionalFirst: true });
+    const r = rig({ provisionalFirst: true }, tc);
     try {
       // Run 1 is reviewed by stepped-down models (provisional) and sent back; run 2's gate times out twice.
       const gate = gateScript(r.scratch, [PASS, TIMEOUT, TIMEOUT]);
@@ -99,8 +99,8 @@ test('a gate that timed out twice stays a person\'s after a re-check has written
   }
 });
 
-test('a run that changed nothing stays a person\'s after a re-check has written a pass and cleared the park note', HANG, async () => {
-  const r = rig({ provisionalFirst: true });
+test('a run that changed nothing stays a person\'s after a re-check has written a pass and cleared the park note', HANG, async (tc) => {
+  const r = rig({ provisionalFirst: true }, tc);
   try {
     const marker = path.join(r.scratch, 'second');
     // Run 1 changes a file and is reviewed provisionally; sent back, run 2 changes nothing.
@@ -131,8 +131,8 @@ test('a run that changed nothing stays a person\'s after a re-check has written 
   }
 });
 
-test('reviewHolds: "no change" is a code ticket in a repo whose latest run recorded no diff, and nothing else', HANG, async () => {
-  const r = rig();
+test('reviewHolds: "no change" is a code ticket in a repo whose latest run recorded no diff, and nothing else', HANG, async (tc) => {
+  const r = rig({}, tc);
   try {
     const changed = r.store.addTask({ title: 'changed', prompt: WORK, kind: 'code', runner: 'shell', repo: r.repo, mergeOnApprove: false });
     await r.sched.drain(60_000);
@@ -220,8 +220,8 @@ test('a TIMEOUT line never turns a run that says it failed into a gate timeout, 
   }
 });
 
-test('a real failure under a TIMEOUT line is repaired as a failure: no re-run, a fail verdict, the checks recorded as failed', HANG, async () => {
-  const r = rig();
+test('a real failure under a TIMEOUT line is repaired as a failure: no re-run, a fail verdict, the checks recorded as failed', HANG, async (tc) => {
+  const r = rig({}, tc);
   try {
     const failed = ['echo "FAILED tests/test_x.py::test_adds - AssertionError"', 'echo "1 failed, 3 passed in 0.10s"', 'echo "verify: TIMEOUT after 1s"', 'exit 1'];
     const gate = gateScript(r.scratch, [failed, failed]);
@@ -236,10 +236,10 @@ test('a real failure under a TIMEOUT line is repaired as a failure: no re-run, a
   }
 });
 
-test('the re-run of a timed-out gate is not charged to the run deadline', HANG, async () => {
+test('the re-run of a timed-out gate is not charged to the run deadline', HANG, async (tc) => {
   // The run has 6 s. Its first gate run "times out" at once; the second takes 7 s and passes. Charged to the run,
   // the deadline comes during the second run (7 s > 6 s, whatever the machine is doing) and the attempt is lost.
-  const r = rig({ taskTimeoutMs: 6_000 });
+  const r = rig({ taskTimeoutMs: 6_000 }, tc);
   try {
     const gate = gateScript(r.scratch, [TIMEOUT, ['echo "ok 1 - a passing test"', 'sleep 7', 'exit 0']]);
     const t = r.store.addTask({ title: 'slow gate', prompt: WORK, kind: 'code', runner: 'shell', repo: r.repo, testCmd: gate.cmd, maxAttempts: 1 });
@@ -257,11 +257,11 @@ test('the re-run of a timed-out gate is not charged to the run deadline', HANG, 
   }
 });
 
-test('the first gate run is still the run\'s own time: only the re-run stops the clock', HANG, async () => {
+test('the first gate run is still the run\'s own time: only the re-run stops the clock', HANG, async (tc) => {
   // A run whose one gate run is still going when its deadline comes (fired by hand, once the gate has begun): the
   // deadline comes during it, as before.
   const deadline = new HandFiredDeadline();
-  const r = rig({ runClock: deadline.clock });
+  const r = rig({ runClock: deadline.clock }, tc);
   try {
     const gate = gateScript(r.scratch, [['echo "ok 1 - a passing test"', 'sleep 60', 'exit 0'], PASS]);
     const t = r.store.addTask({ title: 'slow first run', prompt: WORK, kind: 'code', runner: 'shell', repo: r.repo, testCmd: gate.cmd, maxAttempts: 1 });
@@ -279,14 +279,14 @@ test('the first gate run is still the run\'s own time: only the re-run stops the
   }
 });
 
-test('a failing test file the ticket itself changed is the ticket\'s to repair, even when main changed it too', HANG, async (t) => {
+test('a failing test file the ticket itself changed is the ticket\'s to repair, even when main changed it too', HANG, async (tc) => {
   const behind = { commits: 1, testCommits: 1, testPaths: ['test/a.test.js'] };
   const output = 'not ok 1 - test/a.test.js\n  ---\n  location: \'/jail/test/a.test.js:1:1\'\n  ...';
   assert.equal(failuresAllChangedOnMain(output, '/jail', behind), true);
   assert.equal(failuresAllChangedOnMain(output, '/jail', behind, ['src.txt']), true, 'the ticket changed something else');
   assert.equal(failuresAllChangedOnMain(output, '/jail', behind, ['test/a.test.js']), false, 'the ticket changed the failing file');
 
-  const r = rig({ signal: t.signal }); // a timeout cancels this test mid-drain: its finally never runs, so the rig releases on the abort
+  const r = rig({}, tc);
   try {
     const fail = ['echo "not ok 1 - test/a.test.js"', 'echo "  ---"', 'echo "  location: \'$PWD/test/a.test.js:1:1\'"', 'echo "  ..."', 'exit 1'];
     const gate = gateScript(r.scratch, [fail, PASS]);
@@ -306,7 +306,7 @@ test('a failing test file the ticket itself changed is the ticket\'s to repair, 
   }
 });
 
-test('the debrief counts a gate timeout from the scheduler\'s own notes: timed out twice, and timed out then passed', HANG, async () => {
+test('the debrief counts a gate timeout from the scheduler\'s own notes: timed out twice, and timed out then passed', HANG, async (tc) => {
   assert.deepEqual(
     [classifyFailure('gate timed out twice (1200 s each); not charged to the worker — cannot tell')?.cause, classifyFailure('gate timed out twice (1200 s, then 1800 s); not charged')?.n],
     ['gate-timeout', 1200],
@@ -315,7 +315,7 @@ test('the debrief counts a gate timeout from the scheduler\'s own notes: timed o
   assert.equal(classifyFailure('first gate run timed out, second passed')?.cause, 'gate-timeout');
   assert.equal(classifyFailure('the project\'s own tests failed (npm test):\nverify: TIMEOUT after 1200s')?.cause, 'gate-timeout', 'the older wording, in a fail verdict');
 
-  const r = rig();
+  const r = rig({}, tc);
   try {
     const twice = gateScript(r.scratch, [TIMEOUT, TIMEOUT]);
     const a = r.store.addTask({ title: 'twice', prompt: WORK, kind: 'code', runner: 'shell', repo: r.repo, testCmd: twice.cmd });
@@ -339,8 +339,8 @@ test('the debrief counts a gate timeout from the scheduler\'s own notes: timed o
 
 // --- conditions of the first round that no test of its own held (each survived its mutant) -----------------------------
 
-test('only a CODE ticket parks as "nothing to change": another kind in a repo that changes nothing is still tested and reviewed', HANG, async () => {
-  const r = rig();
+test('only a CODE ticket parks as "nothing to change": another kind in a repo that changes nothing is still tested and reviewed', HANG, async (tc) => {
+  const r = rig({}, tc);
   try {
     const gate = gateScript(r.scratch, [PASS]);
     const t = r.store.addTask({ title: 'a report', prompt: 'echo "the report: nothing is wrong"', kind: 'general', runner: 'shell', repo: r.repo, testCmd: gate.cmd });
@@ -355,10 +355,10 @@ test('only a CODE ticket parks as "nothing to change": another kind in a repo th
   }
 });
 
-test('"closed: nothing to change" is said only of a run with no diff whose branch the landing found empty', HANG, async () => {
+test('"closed: nothing to change" is said only of a run with no diff whose branch the landing found empty', HANG, async (tc) => {
   const { applyApproval } = await import('../src/gate.ts');
   // A run that changed nothing on a ticket that does not land: the reason is the landing's own.
-  const a = rig();
+  const a = rig({}, tc);
   try {
     const t = a.store.addTask({ title: 'no landing', prompt: 'true', kind: 'code', runner: 'shell', repo: a.repo, mergeOnApprove: false });
     await a.sched.drain(60_000);
@@ -371,7 +371,7 @@ test('"closed: nothing to change" is said only of a run with no diff whose branc
   }
   // A run that DID change something, whose commit a person has already taken into main by hand: the landing finds
   // nothing ahead, and that is not "nothing to change".
-  const b = rig();
+  const b = rig({}, tc);
   try {
     const t = b.store.addTask({ title: 'landed by hand', prompt: WORK, kind: 'code', runner: 'shell', repo: b.repo });
     await b.sched.drain(60_000);
@@ -395,8 +395,8 @@ test('one failing test file main did not change is enough for a normal repair', 
   assert.equal(failuresAllChangedOnMain(both, '/jail', { ...behind, testPaths: ['test/a.test.js', 'test/b.test.js'] }), true);
 });
 
-test('what a suite prints while Foreman is killing it at the bound does not make the timeout a failing test', HANG, async () => {
-  const r = rig();
+test('what a suite prints while Foreman is killing it at the bound does not make the timeout a failing test', HANG, async (tc) => {
+  const r = rig({}, tc);
   const before = process.env['FOREMAN_TEST_TIMEOUT_MIN'];
   try {
     // node:test reports the tests it was cut off in as failed (✖) when it is told to stop; so does this stand-in.
