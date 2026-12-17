@@ -8,17 +8,14 @@
  *  - A jail that is behind main where main has since changed the tests. A ticket's jail was cut before a test-only
  *    change the gate needed had landed; its gate failed ~20 tests the ticket never touched, and nothing said why.
  */
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { jailBase, type Jail } from '../isolate.ts';
-import { gitTimeoutOpts, timedGit } from '../gitTimeout.ts';
+import { gitInGroup, gitTimeoutOpts, timedGit } from '../gitTimeout.ts';
 import { isTestPath } from './literals.ts';
 import { FailingBlocks } from './suiteOutput.ts';
 import type { TestResult } from './tests.ts';
 
-const exec = promisify(execFile);
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 const plainLines = (output: string): string[] => output.replace(ANSI_RE, '').split('\n');
 
@@ -162,7 +159,7 @@ const NOT_INHERITED = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTOR
 async function repoGit(repo: string, args: string[]): Promise<string> {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!NOT_INHERITED.test(key)) env[key] = value;
-  const { stdout } = await timedGit(exec('git', [...PINNED, '--no-optional-locks', ...args], {
+  const { stdout } = await timedGit(gitInGroup([...PINNED, '--no-optional-locks', ...args], {
     cwd: repo,
     env: { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_ATTR_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' },
     maxBuffer: 64 * 1024 * 1024,

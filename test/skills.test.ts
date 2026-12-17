@@ -13,7 +13,7 @@ import { roleAgent, toolBrief } from '../src/roles.ts';
 import { briefFor } from '../src/scheduler.ts';
 import {
   CARD_MAX_BYTES, FULL_MAX_BYTES, SKILLS_HEADER, SKILLS_TTL_MS, clearSkillCache, formatSkillList, loadSkills, loadSkillsFrom,
-  skillBlock, skillBrief, skillsDoctorLine, skillsFor,
+  skillBlock, skillBrief, skillsFor, skillsSummary,
 } from '../src/skills.ts';
 import { probeTask } from '../src/types.ts';
 import { CREW_REVIEW_VERSION, buildReviewPrompt } from '../src/verify/crewReview.ts';
@@ -152,7 +152,7 @@ test('FOREMAN_SKILLS_DIR unset: nothing is loaded and nothing is selected, even 
     assert.equal(loadSkills().dir, null);
     assert.deepEqual(loadSkills().skills, []);
     assert.deepEqual(skillsFor('soft', 'dev'), { skills: [], dropped: [] });
-    assert.match(skillsDoctorLine(), /^skills: off/);
+    assert.match(skillsSummary(), /^off \(FOREMAN_SKILLS_DIR is not set\)$/);
     assert.match(formatSkillList(), /skills are off/);
   });
 });
@@ -703,7 +703,7 @@ test('the listing and the doctor line name what loaded and what was refused', ()
     assert.match(list, new RegExp(`ok\\s+good\\s+draft\\s+full\\s+${Buffer.byteLength(FULL('good'))}B\\s+card\\s+${Buffer.byteLength(CARD('good'))}B\\s+soft\\.dev`));
     assert.match(list, /REFUSED old — retired/);
     assert.match(list, /soft\.dev\s+default \[good\]\s+allowed \[good old\]/);
-    assert.equal(skillsDoctorLine(), `skills: ${root} — 1 loaded, 1 refused (run: foreman skills)`);
+    assert.equal(skillsSummary(), `${root} — 1 loaded, 1 refused (run: foreman skills)`);
   });
 });
 

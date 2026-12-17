@@ -1,7 +1,7 @@
 ## Commands
 
 ```
-serve · stop · add · ls · show · approve · landed · deps · reject · cancel · retry [--note] · reopen [--note] · rm · watch · demo
+serve · stop · add · ls · show · approve · landed · attach-review · deps · reject · cancel · retry [--note] · reopen [--note] · rm · watch · demo
 doctor      probe every model, runner and agent
 receipts    spend ledger — today, or one task
 verdict     the council's opinions for a task
@@ -79,6 +79,24 @@ part appears only when `--by` was given. `GET /api/state` carries the same facts
 `landed: { commit, landedTree, by, actor, at }` (null when the ticket was not landed by hand), and
 `GET /api/tasks/:id` lists the full row under `decisions`.
 
+### `foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>`
+
+Attaches your independent review of the ticket's latest run. It writes `<artifactRoot>/<runId>.independent-review.<n>.json`
+(never overwritten) and an `independent-review` artifact row on that run, and prints
+`recorded: independent review <verdict> for tree <tree> on run <runId>`. `--tree` is a 40 to 64 digit lowercase hex tree id.
+A bad `--verdict` or `--tree`, a flag with no value, an unknown task or one with no run is refused: the reason is printed,
+the exit is non-zero, and nothing is written.
+
+`FOREMAN_INDEPENDENT_REVIEW` is `off` by default; `required` holds landings made by `approve` (a person or the owner gate)
+on tickets that merge on approve, until a `land` verdict is attached (see [configuration.md](configuration.md)).
+`foreman landed` is not held. Four holds, each naming this command: **H1** the newest verdict is `fix` or
+`reject`; **H2** it names another tree than the one landing, or there is no reviewed tree to compare; **H3** the record is
+missing, not valid, or was changed after it was attached; **H4** none is attached. Only a `land` verdict for the tree being
+landed lifts a hold; `approve --as-is` does not, so attach a `land` verdict for the tree you accept.
+
+It runs in-process, so it needs no daemon. It is refused to a worker only because `FOREMAN_RUN_ID` is set: that guards
+against a forgotten review and is not proof of identity.
+
 ### `foreman cancel <taskId> [--note <text>] [--cascade]`
 
 Stops a queued or running ticket (`POST /api/tasks/:id/cancel`, body `{ note?, cascade? }`; a body that cannot be read
@@ -133,3 +151,16 @@ the rm, as does an ordered sibling that is running or already terminal.
 --test-cmd --no-merge --repairs --prompt --role --playbook --assignee --skills --allow-core` (see [Skills](skills.md);
 `--allow-core` is not in `foreman help`, see [Self-improvement](self-improvement.md)).
 
+
+## `foreman demo`
+
+Seeds five tasks on the echo runner (no model does the work): three ordinary ones, one that fails on purpose
+("Broken migration check") and one that waits on the draft. It prints their ids and the board URL, then returns;
+watch them on the board or with `foreman watch`. The daemon must be running. The echo runner makes no model call,
+but the finished tasks still go through the normal review, so the council may call the models you have configured;
+set `FOREMAN_LOCAL_ONLY=1` to keep that on this machine.
+
+## `foreman doctor`
+
+Sends a probe prompt to each configured model, so it can take minutes when a model is slow. Use
+`FOREMAN_LOCAL_ONLY=1` to keep it local.

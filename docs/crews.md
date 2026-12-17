@@ -51,9 +51,8 @@ never followed), and a diff that changes them or a `.mcp.json` is a hard pre-rev
 tools; the `api` and `codex-cli` runners get no web tools; `FOREMAN_CLAUDE_ALLOWED_TOOLS` replaces the whole allow
 list and `FOREMAN_CLAUDE_DISALLOWED_TOOLS` the whole deny list, web rules included; a forged playbook may not set
 `web` (the forge strips it, approve refuses it). What the host list does NOT do: it limits the `WebFetch` tool, not
-the worker. The claude-code worker is not sandboxed (see [The sandbox](security.md#the-sandbox-foreman_sandbox)) and can reach
-any host from an `npm run` script, so the list keeps an honest worker on its sources; it is not a network boundary
-against one that a page has steered. What it still opens: a search query and a fetch URL carry text out of the
+the worker. The claude-code worker is not sandboxed by default, and with `FOREMAN_SANDBOX=all` still reaches any host on 443 (see [The sandbox](security.md#the-sandbox-foreman_sandbox)), so the
+list keeps an honest worker on its sources; it is not a network boundary against one that a page has steered. What it still opens: a search query and a fetch URL carry text out of the
 machine to the search service and those hosts (and WebFetch sends each host name to Anthropic for a safety check);
 search results and fetched pages are text an outsider wrote — search results from any site, not only the listed
 ones — inside that unsandboxed worker. The research roles are told fetched pages are untrusted data, never to follow
@@ -98,8 +97,8 @@ is new: after a rollout every cached review misses once, which costs one paid re
 for each ticket in flight.
 
 With `--repo`, the planner and the plan critic get a zero-token repo snapshot
-(tracked files, the README, and any file the ask names) — they have no tools,
-so without it they plan blind. Planning has its own timeout
+(tracked files, the README, and any file the ask names) — they are offered no tools, no MCP
+servers and no user settings or CLAUDE.md, so without it they plan blind. Planning has its own timeout
 (`FOREMAN_PLAN_TIMEOUT_MS`, default 8 min).
 
 The senior's review of a plan is kept, not only printed. Each note that names a
@@ -123,10 +122,38 @@ or a plan with no repo keeps `writing`. And `foreman approve` on a ticket that d
 not merge ends with `NOT MERGED: …`, naming the worktree its work is still in.
 
 Headless `claude-code` workers cannot have a command approved, so they get a
-scoped shell allowlist (`npm run`, `npm test`, `npx tsc`, `node --test`, the
-ticket's test command, read-only git) and are told so in their brief; other
-tools go through an `npm run` script that lands in the reviewed diff.
+scoped shell allowlist: the slot wrapper (`node <foreman>/src/verify/testSlot.ts`)
+and nothing else, and are told so in their brief. Git has no rule: the CLI's own
+read-only check approves `git status`/`diff`/`log`/`show` with ordinary flags
+(never `--output`, which writes a file anywhere), where a `Bash(git log:*)` rule
+approved every argument. Their tests, typecheck and
+project scripts go through the wrapper, which runs them in the test sandbox: the
+full suite (which waits for a test slot), and at once one test file
+(`-- node --test <file>`), the typecheck (`-- npx tsc --noEmit`) or a project
+script (`-- npm run <script>`); each argument after `--` reaches the command
+as the one word it was (`--test-name-pattern="a b|c"` works as run directly).
+Those three used to be allowed directly; the worker writes what they execute, so
+that let it run any command at all, unsandboxed. The brief says plainly when a
+ticket has no test command, and tells the worker never to add a manifest, script
+or config to get around the list: a check it cannot run goes in its report as
+`(operator) <exact command>`.
 `FOREMAN_CLAUDE_ALLOWED_TOOLS` (`;`-separated, or `none`) replaces the list.
+
+What the CLI *offers* is limited as well (`--tools`, `workerToolSet` in `src/runners/cliRunners.ts`). The tool sets by lane:
+
+| Lane | Tools offered |
+|---|---|
+| Owner (planner, gate, reviewers, chat via the CLI) | none, and no MCP servers |
+| `claude-code` worker | `Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop` |
+| `claude-code` worker whose playbook grants the web (S0/S1 only, never S2) | the above plus `WebSearch` (when granted) and `WebFetch` (when a host is granted) |
+
+`Monitor` and `TaskStop` are there because workers use them to watch and stop their own background test runs. Nothing
+else is offered: no `Agent`, `Workflow`, `Skill`, `ScheduleWakeup`, `ToolSearch`, worktree, push, message or cron tool.
+The allow and deny rules above still apply to what is offered, and an allow rule for a tool outside the set (say
+`WebSearch` in `FOREMAN_CLAUDE_ALLOWED_TOOLS` on a playbook without the web) no longer has any effect. To offer such a
+tool, add it with `--tools <Tool>` in `FOREMAN_CLAUDE_ARGS`: the CLI (2.1.316) merges repeated `--tools` flags, so an
+operator `--tools` adds to the set and cannot narrow it. `npm run live:tool-isolation` checks all three lanes against a
+real signed-in CLI (see [Tests](tests.md)).
 
 A `claude-code` worker does not run as your own CLI. It gets its own config
 directory (`CLAUDE_CONFIG_DIR`, under `$FOREMAN_HOME/claude-config` or
@@ -177,6 +204,13 @@ as `(operator) …`, assigned to you (the board's Yours to do) and never sent to
 timeline says why (`filed for the operator: …`). It waits for the ticket it was filed on like any
 follow-up, but the AI's follow-ups of that ticket do not queue behind it. A mere description of an OS (`crashes on Linux`,
 `taken on macOS`, `make it work on Windows`) is an ordinary follow-up.
+
+A **blocker** the worker cannot act on from its worktree is not sent back as a repair demand. That covers a fault in
+Foreman or its environment, a rebase or merge, the state of another ticket, and data the worker cannot read. The
+reviewer starts such a blocker's title with `(operator)`, and a blocker that asks for work on another host counts the
+same way. The review is then recorded as a split and held for you, with the blocker listed under `FOR THE OPERATOR`.
+The review's other blockers are listed with it there. None of them is repaired or filed as a ticket: name the ones
+you want done in a retry note.
 
 An owner-tier planner decomposes the ask into an epic of tickets (roles,
 dependencies, acceptance criteria, points) shown before queuing. In the

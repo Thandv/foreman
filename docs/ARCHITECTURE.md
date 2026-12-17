@@ -22,10 +22,12 @@ Foreman is one Node process: an HTTP server and a scheduler loop over one SQLite
 | `src/models.ts` | The model roster: aliases, specs, the model-plane config. |
 | `src/verify/council.ts` | The advisory council: several model opinions and a chair verdict. |
 | `src/isolate.ts` | The jail: a git worktree per run, and the record of what the run changed. |
+| `src/security/sandbox.ts` | The OS sandbox: its switch, the profiles' parameters, the self-test, and the sandboxed worker's token file. |
 | `src/runners/proctree.ts` | Reads the process table so a run's whole process tree can be found and stopped. |
 | `src/skills.ts` | Skills a role may carry, and their per-ticket limits. |
 | `src/db.ts` | The SQLite schema and its migrations. |
 | `src/verify/assertionCheck.ts` | Compares a run's test assertions with the base to catch weakened tests. |
+| `src/verify/independentReview.ts` | Records a person's independent review verdict and holds a landing without a matching `land` one when `FOREMAN_INDEPENDENT_REVIEW=required` (`--as-is` does not lift it). |
 | `src/verify/revertTests.ts` | Runs the new tests against the reverted change to show they fail without it. |
 | `src/playbooks.ts` | Loads playbooks (roles and their modes) and checks their skill lists. |
 | `src/prose/metrics.ts` | Prose measurements (sentences, length) for non-code tickets. |
@@ -175,6 +177,11 @@ stateDiagram-v2
 The forged-tool catalog is not under the home: it is `toolbox/` in the repo (`FOREMAN_TOOLBOX` moves it), so it can be tracked in git.
 
 Not every entry exists on a fresh install: the module that uses a path creates it, so this list is where the code writes, not a promise that all are present.
+
+## Why built-ins only
+
+The original plan specified pnpm + Fastify + better-sqlite3. Node ships stable `node:sqlite`, a test runner and
+TS type-stripping, so the same architecture is built on built-ins.
 
 ## Protected paths
 

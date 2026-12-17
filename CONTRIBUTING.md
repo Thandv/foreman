@@ -20,7 +20,8 @@ npm ci            # dev-only dependencies: the TypeScript compilers and @types/n
 npm run verify    # typecheck, then the whole suite, then scripts/checks/*.ts
 ```
 
-`npm run verify` is the gate. It must end with `verify: PASS` before you open a pull request.
+`npm run verify` is the gate. It must end with `verify: PASS` before you open a pull request. Expect roughly
+270 seconds and about 3000 tests, and heavy load: it spawns many processes, so close other heavy work first.
 `npm test` runs the suite alone; `npm run typecheck:tsc` runs the reference compiler when the
 native one (`tsgo`) and `tsc` might disagree.
 

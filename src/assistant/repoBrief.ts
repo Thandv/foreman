@@ -1,15 +1,14 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../align/redact.ts';
 import { PINNED, pinnedEnv } from '../isolate.ts';
-import { gitTimeoutOpts } from '../gitTimeout.ts';
+import { gitSyncInGroup, gitTimeoutOpts } from '../gitTimeout.ts';
 
 /**
  * A zero-token snapshot of the target repo for the planner and the plan critic.
  *
- * Both reach Claude through `ownerCall`, which disables every tool on purpose
- * (see DISALLOWED_TOOLS there), so before this existed they planned against a
+ * Both reach Claude through `ownerCall`, which offers the model no tools, no MCP
+ * servers and no user settings or CLAUDE.md on purpose (see ownerIsolationArgs), so before this existed they planned against a
  * bare path. Observed on an earlier epic: the ask said "SPEC.md is binding,
  * read it first", the planner could not, and it ticketed a scaffold that was
  * already committed while the critic flagged vendored libraries as missing.
@@ -73,12 +72,10 @@ export function trackedListing(dir: string): string {
 function trackedFiles(root: string): string[] {
   try {
     // Pinned (isolate.ts): the reviewer's tree is a jail, whose config the worker can write; `ls-files` ran its core.fsmonitor.
-    const raw = execFileSync('git', ['-C', root, ...PINNED, 'ls-files', '-z'], {
+    const raw = gitSyncInGroup(['-C', root, ...PINNED, 'ls-files', '-z'], {
       env: pinnedEnv(),
-      encoding: 'utf8',
       ...gitTimeoutOpts(5_000), // synchronous: it holds the event loop
       maxBuffer: 16 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
     });
     return raw.split('\0').filter(Boolean).sort();
   } catch {

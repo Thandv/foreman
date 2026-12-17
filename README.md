@@ -11,56 +11,42 @@ TypeScript execution). `typescript` and `@types/node` are dev-only.
 
 - macOS 14+ or Linux. On Linux the test sandbox is unavailable, so set `FOREMAN_SANDBOX=off` first (see
   [Safety model](#safety-model)); the sandbox is macOS-only (`sandboxAvailable()` in `src/security/sandbox.ts`).
-- Node of the version in `.node-version` (24).
+- Node 24 or later (`.node-version` pins 24).
 - git.
 - The `claude` CLI, for the `claude-code` worker.
 - Ollama, optional: local models for the council and local-only mode.
 
-## Install
-
-```bash
-git clone https://github.com/Thandv/foreman.git && cd foreman
-npm ci          # dev-only dependencies
-npm link        # puts `foreman` on your PATH
-```
-
-Quick start repeats these three steps, then starts the daemon.
-
 ## Quick start
 
-Needs Node 24 or later and git (`.node-version` pins 24).
+Needs Node 24 or later and git.
 
 ```bash
 git clone https://github.com/Thandv/foreman.git && cd foreman
 npm ci                     # dev-only dependencies (the TypeScript compilers)
+# `npm link` writes to npm's global prefix. If that directory is not writable (a system-installed Node),
+# run it as `npm_config_prefix=~/.npm-global npm link` and put `~/.npm-global/bin` on your PATH,
+# or skip it and use the `node src/cli.ts` alias below.
 npm link                   # puts `foreman` on your PATH (package.json `bin`)
 foreman serve              # daemon + board on http://127.0.0.1:4100; startup prints `home <absolute path>` (the resolved `FOREMAN_HOME`; the `foreman up` line names the db)
 ```
 
-`foreman serve` exits 0 after a SIGINT, SIGTERM or SIGHUP (an orderly stop: in-flight work is drained, the lock is released;
-in-flight merges, then runs, get up to a minute each; past that it says so, kills the runs' process groups and exits
-anyway), 1 when it refuses to start (sandbox self-test, a held lock, a port in use) and 1 after an uncaught
-exception, also one that arrives during a signal's stop. It records the first uncaught exception as an `error` event and
-then stops the same orderly way (`src/daemonGuard.ts`; the lifecycle itself is `src/daemon.ts`; both are protected paths); the next ten are only written to stderr. An unhandled promise
-rejection does not stop it: it is written to stderr, recorded as an `error` event at most once a minute per message (the next
-record carries the count it suppressed), and the daemon keeps running.
-
-`npm link` writes to npm's global prefix. With a system-installed Node that may be a directory you
-cannot write to; set a user prefix first, e.g. `npm_config_prefix=~/.npm-global npm link`, and put
-`~/.npm-global/bin` on your PATH. If port 4100 is taken, start with `FOREMAN_PORT=<port>` (and keep it
-set for the other commands) to move the board.
+A startup warning "FOREMAN_BACKUP_COPY_DIR is not set" only says backups sit on the same disk as the
+database; it is safe to ignore for a trial. If port 4100 is taken, start with `FOREMAN_PORT=<port>` (and keep it
+set for the other commands) to move the board. Exit codes and signal handling of `foreman serve` are in
+[Operating Foreman](docs/OPERATING.md#the-daemons-lifecycle-and-exit-codes).
 
 Open <http://127.0.0.1:4100> for the board. In a second terminal:
 
 ```bash
 foreman demo               # seed a batch of echo-runner tasks; nothing prints while they run
-foreman doctor             # what models, runners and agents are actually available
+foreman doctor             # what models, runners and agents are actually available (see the note below)
 foreman stop               # stop the daemon and wait for it to exit
 ```
 
 `demo` only queues the tasks and prints their ids and the board URL; watch them run on the board or with
 `foreman watch`. One demo task ("Broken migration check") fails on purpose; `foreman ls --all` shows
-it. `doctor` can take a few minutes when local models are slow to answer, as when memory is short: each
+it. `doctor` sends a probe prompt to each configured model; use `FOREMAN_LOCAL_ONLY=1` to keep it local. It can
+take a few minutes when local models are slow to answer, as when memory is short: each
 model that does not answer waits up to 45 seconds, and the model checks stop after 4 minutes. It prints
 that first.
 
@@ -69,10 +55,6 @@ Without `npm link`, use `alias foreman='node /path/to/foreman/src/cli.ts'`, or r
 as `node src/cli.ts …`. In `doctor`, `verify lane N/M` is the number of tasks parked for review
 against the lane's size (`FOREMAN_MAX_VERIFYING`, default twice `FOREMAN_MAX_WORKERS`); it is not
 `FOREMAN_MAX_VERIFIES`, which caps the test commands Foreman spawns at once.
-
-> Deviation from the original plan: it specified pnpm + Fastify + better-sqlite3. Node ships
-> stable `node:sqlite`, a test runner and TS type-stripping — so the same architecture is built
-> on built-ins.
 
 ## Daily operation
 
@@ -87,12 +69,15 @@ against the lane's size (`FOREMAN_MAX_VERIFYING`, default twice `FOREMAN_MAX_WOR
 In brief; the full text is [docs/security.md](docs/security.md) and [SECURITY.md](SECURITY.md).
 
 - **Sandbox.** `FOREMAN_SANDBOX` is `off`, `tests` or `all`; unset means `tests` (`sandboxMode()` in `src/security/sandbox.ts`).
-  It runs test commands, playbook checks, `shell` tasks, the `api` runner's shell and tool calls and the post-merge
-  check under macOS `sandbox-exec`: they write only their jail and a private temp/home, read nothing a person owns, and
+  It runs test commands, playbook checks, `shell` tasks, the `api` runner's shell and tool calls, the post-merge
+  check and every test, typecheck or project script a claude-code worker runs (all through the slot wrapper) under
+  macOS `sandbox-exec`: they write only their jail and a private temp/home, read nothing a person owns, and
   cannot open the control port. `FOREMAN_SANDBOX_ALLOW=fsevents` lets file watching work inside it (off by default);
   see [The sandbox](docs/security.md#the-sandbox-foreman_sandbox).
-- **`all` behaves as `tests`.** It is accepted, but the claude-code worker is not sandboxed yet
-  (header comment of `src/security/sandbox.ts`). A claude-code worker runs as you, with your files and the daemon's API in reach.
+- **The worker.** With `all` the claude-code worker runs sandboxed too, signed in by a token file you make
+  (`FOREMAN_CLAUDE_TOKEN_FILE`); without a usable file no worker starts. Its code can still read that token and reach any host
+  on port 443: [The worker sandbox](docs/security.md#the-worker-sandbox-foreman_sandboxall). With `tests` (the default) a
+  claude-code worker runs as you, with your files and the daemon's API in reach; a codex-cli worker does in every mode.
 - **Linux.** There is no sandbox: `sandboxAvailable()` answers that it needs macOS `sandbox-exec`
   (`src/security/sandbox.ts`), and with the sandbox on the command is not run (`sandboxState()`) and `foreman serve`
   refuses to start. Set `FOREMAN_SANDBOX=off` to run without any sandbox.
@@ -137,15 +122,15 @@ section as evidence; `test/readme-limitations-copy.test.ts` keeps the two equal.
   fresh snapshot matches a member's pid and start time. A process that called `setsid` and lost its
   parent before any of the reaper's samples (every 3 s by default, while the command runs) saw it is
   tied to nothing and escapes. Claude Code's Bash tool starts every command in its own session, so
-  for the `claude-code` worker, which is not sandboxed, only those samples tie its Bash commands'
+  for the `claude-code` worker, which is not sandboxed unless `FOREMAN_SANDBOX=all`, only those samples tie its Bash commands'
   leftovers to the run.
 - The sandbox exists only on macOS. On Linux the default `FOREMAN_SANDBOX=tests` makes `foreman serve`
   refuse to start (its start-up self-test fails); set `FOREMAN_SANDBOX=off` and test commands run
-  unconfined. `FOREMAN_SANDBOX=all` is accepted but behaves as `tests`.
+  unconfined. With `FOREMAN_SANDBOX=all` no `claude-code` worker starts there.
 - The approve and `landed` endpoints take no proof of who is calling, and the routes record the caller as `human`.
   The `x-foreman-run` header on `POST /api/verify-slot` is not authenticated: anything that can
   reach the port may send any run id. The API binds loopback only unless `FOREMAN_ALLOW_REMOTE=1`.
-- Until workers are sandboxed, a worker can write the real repo's `.git/config`, `hooks/`, `info/` or a
+- Unless workers are sandboxed (`FOREMAN_SANDBOX=all`), a worker can write the real repo's `.git/config`, `hooks/`, `info/` or a
   `refs/replace`/`refs/notes` ref by path. Foreman only detects that (a baseline taken at jail creation, compared
   at collection and at landing; docs/security.md) and holds or refuses for a person; it restores nothing. The
   baseline is a file the unsandboxed worker could rewrite too, as could the worker-suite line's mtimes.
@@ -154,4 +139,32 @@ section as evidence; `test/readme-limitations-copy.test.ts` keeps the two equal.
 
 ## Documentation
 
-[Architecture](docs/ARCHITECTURE.md) · [Operating Foreman](docs/OPERATING.md) · [The lifecycle](docs/lifecycle.md) · [The board](docs/board.md) · [Assistant mode](docs/assistant-mode.md) · [Crews, the model roster and personas](docs/crews.md) · [Tool forge](docs/tool-forge.md) · [Self-improvement](docs/self-improvement.md) · [Alignment](docs/alignment.md) · [Speed and consistency](docs/speed-and-consistency.md) · [Runners and local-only mode](docs/runners.md) · [Retiring the cloud reviewer](docs/retiring-the-cloud-reviewer-on-evidence.md) · [Who does the work](docs/who-does-the-work-and-where-closed-work-goes.md) · [Model plane, sensitivity and budget](docs/model-plane-sensitivity-and-budget.md) · [Agents](docs/agents.md) · [Skills](docs/skills.md) · [Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [Known limitations](docs/limitations.md) · [Tests](docs/tests.md) · [License and contributing](docs/license-and-contributing.md)
+Start here:
+
+- [Operating Foreman](docs/OPERATING.md)
+- [Commands](docs/commands.md)
+- [Configuration](docs/configuration.md)
+- [Security](docs/security.md)
+
+Then, as you need them:
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [The lifecycle](docs/lifecycle.md)
+- [The board](docs/board.md)
+- [Assistant mode](docs/assistant-mode.md)
+- [Crews, the model roster and personas](docs/crews.md)
+- [Tool forge](docs/tool-forge.md)
+- [Self-improvement](docs/self-improvement.md)
+- [Alignment](docs/alignment.md)
+- [Speed and consistency](docs/speed-and-consistency.md)
+- [Runners and local-only mode](docs/runners.md)
+- [Retiring the cloud reviewer](docs/retiring-the-cloud-reviewer-on-evidence.md)
+- [Who does the work](docs/who-does-the-work-and-where-closed-work-goes.md)
+- [Model plane, sensitivity and budget](docs/model-plane-sensitivity-and-budget.md)
+- [Agents](docs/agents.md)
+- [Skills](docs/skills.md)
+- [Known limitations](docs/limitations.md)
+- [Status](STATUS.md)
+- [Tests](docs/tests.md)
+- [License and contributing](docs/license-and-contributing.md)
+- [Fresh-reader walkthroughs](docs/walkthroughs/README.md)

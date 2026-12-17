@@ -1,8 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PINNED, pinnedEnv } from '../isolate.ts';
-import { gitTimeoutOpts } from '../gitTimeout.ts';
+import { gitInGroup, gitSyncInGroup, gitTimeoutOpts } from '../gitTimeout.ts';
 
 /**
  * A review that fails work can demand a test that scans source for an exact
@@ -44,15 +43,23 @@ export function demandedLiterals(critique: string): string[] {
 export const isTestPath = (rel: string): boolean =>
   /(^|\/)(test|tests|__tests__|spec)\//.test(rel) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(rel);
 
-/** Text of every non-test file in the tree, tracked or new (the worker's files are uncommitted in a jail). */
+/** The longest the file listing may take on the async path. */
+const LIST_TIMEOUT_MS = 5_000;
+const LS_ARGS = [...PINNED, 'ls-files', '-co', '--exclude-standard', '-z'];
+
+/** Text of every non-test file in a listing, tracked or new (the worker's files are uncommitted in a jail). */
 function sourceTexts(dir: string): string[] {
   let listing: string;
   try {
     // Pinned (isolate.ts): `dir` is a jail, whose config the worker can write; `ls-files` ran its core.fsmonitor.
-    listing = execFileSync('git', [...PINNED, 'ls-files', '-co', '--exclude-standard', '-z'], { cwd: dir, env: pinnedEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts() });
+    listing = gitSyncInGroup(LS_ARGS, { cwd: dir, env: pinnedEnv(), maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts() });
   } catch {
     return [];
   }
+  return readSources(dir, listing);
+}
+
+function readSources(dir: string, listing: string): string[] {
   const texts: string[] = [];
   for (const rel of listing.split('\0').filter(Boolean).slice(0, MAX_FILES)) {
     if (isTestPath(rel)) continue;
@@ -81,6 +88,36 @@ export function ungroundedLiterals(critique: string, dir: string): string[] {
   const texts = sourceTexts(dir);
   if (!texts.length) return [];
   return wanted.filter((lit) => !texts.some((t) => t.includes(lit)));
+}
+
+/** The note when the tree could not be listed, so no claim was made about it. Names the step and the error code. */
+function couldNotCheck(err: unknown): string {
+  const e = err as { code?: unknown; killed?: boolean } | null;
+  const code = e && e.code != null ? String(e.code) : e?.killed ? 'ETIMEDOUT' : 'unknown';
+  return `FOREMAN CHECK (deterministic): could not check the demanded source strings against the tree (git ls-files failed: ${code}); no claim is made about them.`;
+}
+
+/**
+ * As ungroundedLiterals, off the event loop: the listing runs in its own process group (gitInGroup) and is capped at
+ * 5 s, so a git or a grandchild holding stdout cannot stall the caller or outlive the call. On a timeout or failure
+ * it resolves with a 'could not check' note and no missing strings. Never rejects.
+ */
+export async function checkLiteralsAsync(critique: string, dir: string): Promise<{ missing: string[]; note?: string }> {
+  try {
+    const wanted = demandedLiterals(critique);
+    if (!wanted.length) return { missing: [] };
+    let listing: string;
+    try {
+      ({ stdout: listing } = await gitInGroup(LS_ARGS, { cwd: dir, env: pinnedEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...gitTimeoutOpts(LIST_TIMEOUT_MS) }));
+    } catch (err) {
+      return { missing: [], note: couldNotCheck(err) };
+    }
+    const texts = readSources(dir, listing);
+    if (!texts.length) return { missing: [] };
+    return { missing: wanted.filter((lit) => !texts.some((t) => t.includes(lit))) };
+  } catch (err) {
+    return { missing: [], note: couldNotCheck(err) };
+  }
 }
 
 /** The note added to a FAIL critique (and so to the repair notes and the chair's evidence). */

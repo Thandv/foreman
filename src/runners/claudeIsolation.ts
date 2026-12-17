@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.ts';
+import { sandboxMode } from '../security/sandbox.ts';
 
 /**
  * A Claude Code worker is the operator's own CLI, and left alone it behaves
@@ -58,10 +59,13 @@ export function claudeConfigRoot(): string {
  * already share its worktree and its conversation. Being a subdirectory also
  * means Foreman's CLAUDE.md can never land on a CLAUDE.md that was already in
  * the root (FOREMAN_CLAUDE_CONFIG_DIR pointed at the operator's ~/.claude).
+ * Under FOREMAN_SANDBOX=all it is a different directory: what a sandboxed
+ * worker writes there (env, hooks) is never read by an unsandboxed CLI, also
+ * after the switch is turned back in the middle of a ticket.
  */
 export function claudeConfigDir(taskId: string): string {
   const safe = taskId.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_';
-  return path.join(claudeConfigRoot(), 'tasks', safe);
+  return path.join(claudeConfigRoot(), sandboxMode() === 'all' ? 'sandboxed-tasks' : 'tasks', safe);
 }
 
 /**
@@ -77,11 +81,15 @@ export function ensureClaudeConfigDir(taskId: string): string {
   const file = path.join(dir, FOREMAN_CLAUDE_MD);
   let current: string | null = null;
   try {
-    current = fs.readFileSync(file, 'utf8');
+    // A worker can write this directory: a link (or a FIFO) left in the file's place is replaced, never followed.
+    if (fs.lstatSync(file).isFile()) current = fs.readFileSync(file, 'utf8');
   } catch {
     current = null;
   }
-  if (current !== FOREMAN_CLAUDE_MD_BODY) fs.writeFileSync(file, FOREMAN_CLAUDE_MD_BODY, { mode: 0o600 });
+  if (current !== FOREMAN_CLAUDE_MD_BODY) {
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.writeFileSync(file, FOREMAN_CLAUDE_MD_BODY, { mode: 0o600, flag: 'wx' });
+  }
   return dir;
 }
 
@@ -147,7 +155,7 @@ const WORKER_ENV_NAMES = new Set([
 const WORKER_ENV_PREFIXES = ['CLAUDE_', 'ANTHROPIC_', 'LC_'];
 
 /** The cloud credentials the CLI signs in with when it is pointed at Bedrock or Vertex — only then. */
-const CLOUD_AUTH: { flag: string; prefixes: string[]; names: string[] }[] = [
+export const CLOUD_AUTH: { flag: string; prefixes: string[]; names: string[] }[] = [
   { flag: 'CLAUDE_CODE_USE_BEDROCK', prefixes: ['AWS_'], names: [] },
   { flag: 'CLAUDE_CODE_USE_VERTEX', prefixes: ['GOOGLE_', 'GCLOUD_'], names: ['CLOUD_ML_REGION', 'CLOUDSDK_CONFIG'] },
 ];
@@ -193,6 +201,17 @@ export const EMPTY_MCP_CONFIG = '{"mcpServers":{}}';
  */
 export function claudeIsolationArgs(): string[] {
   return ['--setting-sources', 'project', '--mcp-config', EMPTY_MCP_CONFIG, '--strict-mcp-config'];
+}
+
+/**
+ * The flags for the owner lane (`ownerCall` and the chat path through the CLI): a one-shot judgement from a
+ * self-contained prompt. The model is offered no tools (`--tools ""`, so nothing is left to disallow), no MCP
+ * server (an empty set, strictly) and no user, project or local settings, so the operator's CLAUDE.md is not read
+ * either. NOT `--bare`, for the same reason as above: OAuth must keep working. `--tools` and `--mcp-config` are
+ * variadic, so each is followed by another flag and none is left last.
+ */
+export function ownerIsolationArgs(): string[] {
+  return ['--tools', '', '--strict-mcp-config', '--mcp-config', EMPTY_MCP_CONFIG, '--setting-sources', ''];
 }
 
 const WRITE_TOOL_RE = /^(Edit|Write|MultiEdit|NotebookEdit)$/;

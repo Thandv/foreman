@@ -1,12 +1,9 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { ownerCall } from './assistant/ownerCall.ts';
 import { recordDecision } from './assistant/memory.ts';
 import { dailyCapUsd, subscriptionCapUsd } from './budget.ts';
 import { config } from './config.ts';
-import { gitTimeoutOpts } from './gitTimeout.ts';
 import { boundBrief, compactDiff, diffStats } from './context.ts';
 import { pathsInDiff } from './improve.ts';
 import { landingRefusal, mergeApproved, NOT_REVIEWED, type MergeResult } from './merge.ts';
@@ -24,6 +21,7 @@ import { checkMain, postMergeCheckEnabled, repoHead, type MainCheck } from './po
 import type { Decision, GateMode, Run, Task } from './types.ts';
 import { chairRuled, reviewLabel } from './verify/council.ts';
 import { assertionHold } from './verify/assertionCheck.ts';
+import { independentReviewCheck } from './verify/independentReview.ts';
 import { checkRepo } from './gitTripwire.ts';
 import { storedRevertTestsNote } from './verify/revertTests.ts';
 import { cutMiddle, storedReport } from './verify/report.ts';
@@ -123,8 +121,6 @@ export function gateOptIn(task: Pick<Task, 'gate' | 'playbook'>, houseDefault?: 
   return houseDefault === 'owner';
 }
 
-const execGit = promisify(execFile);
-
 /** Thrown by applyApproval once the daemon has begun shutting down. */
 export class ShuttingDownError extends Error {}
 
@@ -202,7 +198,7 @@ const MAIN_WORKTREE_PREFIX = 'foreman-main-';
  * and is left alone. Returns the paths removed.
  */
 export async function pruneMainWorktrees(repo: string): Promise<string[]> {
-  const list = await execGit('git', ['worktree', 'list', '--porcelain'], { cwd: repo, ...gitTimeoutOpts() })
+  const list = await pinnedGit(repo, ['worktree', 'list', '--porcelain'])
     .then((r) => r.stdout)
     .catch(() => '');
   const removed: string[] = [];
@@ -214,11 +210,11 @@ export async function pruneMainWorktrees(repo: string): Promise<string[]> {
     // foreman-main-<pid>-…: another live daemon's (or CLI's) check in progress.
     const owner = Number(/^foreman-main-(\d+)-/.exec(name)?.[1]);
     if (owner && owner !== process.pid && pidAlive(owner)) continue;
-    await execGit('git', ['worktree', 'remove', '--force', dir], { cwd: repo, ...gitTimeoutOpts() }).catch(() => {});
+    await pinnedGit(repo, ['worktree', 'remove', '--force', dir]).catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
     removed.push(dir);
   }
-  await execGit('git', ['worktree', 'prune'], { cwd: repo, ...gitTimeoutOpts() }).catch(() => {});
+  await pinnedGit(repo, ['worktree', 'prune']).catch(() => {});
   return removed;
 }
 
@@ -335,9 +331,11 @@ async function approve(
   // The real .git against the run's baseline (gitTripwire.ts), before anything is decided or merged: a change holds the
   // ticket here for a person, with the files and refs named. Detection only; nothing is restored.
   const tripwire = landable && before!.repo ? await checkRepo(before!.repo, run!.id, { requireBaseline: false, git: pinnedGit }) : null;
-  const unreviewed = tripwire && !tripwire.ok
+  const unreviewed = (tripwire && !tripwire.ok
     ? tripwire.reason
-    : landable ? await landingRefusal(before!, run, { ...who, selfRoot: opts.selfRoot }).catch(() => null) : null;
+    : landable ? await landingRefusal(before!, run, { ...who, selfRoot: opts.selfRoot }).catch(() => null) : null)
+    // After the refusals above: a person's independent review of the tree that lands (--as-is names its own).
+    ?? (landable && before!.repo && before!.mergeOnApprove ? independentReviewCheck(store, before!, run, { acceptTree: who.acceptTree }) : null);
   if (unreviewed) {
     store.setStatus(taskId, 'awaiting-approval', store.withCoreGuard(taskId, `not landed: ${unreviewed}`));
     store.record({ taskId, runId: run!.id, type: 'status', message: `merge: ${unreviewed}` });
@@ -932,6 +930,8 @@ export function hardHumanReason(
     unverified?: string | null;
     /** The run's diff removes or changes pre-existing assertions (reviewHolds, from the run's `assertions` artifact). */
     assertions?: string | null;
+    /** A person's independent review is required for this landing and is not there (reviewHolds, independentReviewCheck). */
+    independentReview?: string | null;
     /** Stands in for Foreman's own checkout in tests. */
     selfRoot?: string;
   } = {},
@@ -1005,6 +1005,8 @@ export function hardHumanReason(
   if (opts.unverified) return opts.unverified;
   // A test that was there before the run now checks less, or is gone. A ticket may mean that; only a person says so.
   if (opts.assertions) return opts.assertions;
+  // A person's independent review of the tree that would land (FOREMAN_INDEPENDENT_REVIEW); --as-is does not lift it.
+  if (opts.independentReview) return opts.independentReview;
   return null;
 }
 
@@ -1153,7 +1155,7 @@ function changedPaths(store: Store, taskId: string): string[] | null {
 export function reviewHolds(store: Store, taskId: string): {
   provisional?: boolean; unruled?: boolean; unfiled?: boolean;
   changed: string[] | null; landing: boolean; humanPaths: string[]; noChange: boolean; unverified: string | null;
-  assertions: string | null;
+  assertions: string | null; independentReview: string | null;
 } {
   const verdicts = store.verdictsForTask(taskId);
   const v = verdicts[0];
@@ -1161,6 +1163,7 @@ export function reviewHolds(store: Store, taskId: string): {
   const run = task ? store.latestRun(taskId) : null;
   return {
     assertions: assertionHold(store, run),
+    independentReview: task ? independentReviewCheck(store, task, run, { acceptTree: null }) : null,
     // The newest crew review of the latest run, by its recorded status list — not the newest verdict of any kind.
     unverified: heldReason(run ? verdicts.find((x) => x.source === 'crew' && x.runId === run.id) : null),
     changed: changedPaths(store, taskId),

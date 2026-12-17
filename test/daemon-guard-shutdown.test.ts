@@ -92,7 +92,7 @@ test('a scheduler.stop() that never settles is cut at the drain cap, said on std
   s.child.kill('SIGTERM');
   const [code, signal] = await s.ended;
   // The fixture shortens the cap to 300 ms; a cap other than APPROVAL_DRAIN_CAP_MS is not shortened and overruns.
-  assert.ok(Date.now() - sent < 5_000, `exited ${Date.now() - sent}ms after the SIGTERM`);
+  assert.ok(Date.now() - sent < APPROVAL_DRAIN_CAP_MS * 0.75, `exited ${Date.now() - sent}ms after the SIGTERM`);
   assert.deepEqual([code, signal], [0, null], s.out.text);
   assert.equal(s.out.text.split(`did not stop within ${APPROVAL_DRAIN_CAP_MS}ms`).length, 2, s.out.text);
   assert.ok(s.out.text.includes('fixture: live run groups killed at shutdown'), s.out.text);

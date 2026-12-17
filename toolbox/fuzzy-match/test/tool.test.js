@@ -104,9 +104,24 @@ for (let r = 0; r < 2000; r += 1) {
 }
 const calibMs = cpuMs(process.cpuUsage(c0));
 globalThis.__calibSink = acc;
+// Operation counts, which no machine load can change: every typed-array cell the
+// scorer allocates (the DP's n*m work) and every sort-comparator call.
+// Installed only in the runs that ask for it (PROBE_COUNT_OPS), so the timed runs
+// measure the tool uninstrumented, like for like with the calibration loop.
+let ops = 0;
+if (process.env.PROBE_COUNT_OPS === '1') {
+  const BaseF64 = Float64Array;
+  globalThis.Float64Array = class extends BaseF64 {
+    constructor(...a) { super(...a); if (typeof a[0] === 'number') ops += a[0]; }
+  };
+  const baseSort = Array.prototype.sort;
+  Array.prototype.sort = function (cmp) {
+    return baseSort.call(this, typeof cmp === 'function' ? (x, y) => { ops += 1; return cmp(x, y); } : cmp);
+  };
+}
 const t0 = process.cpuUsage();
 process.on('exit', () => {
-  process.stderr.write('\\nCPU_PROBE ' + JSON.stringify({ calibMs, workMs: cpuMs(process.cpuUsage(t0)) }));
+  process.stderr.write('\\nCPU_PROBE ' + JSON.stringify({ calibMs, workMs: cpuMs(process.cpuUsage(t0)), ops }));
 });
 `;
 const PROBE_URL = `data:text/javascript,${encodeURIComponent(PROBE)}`;
@@ -120,8 +135,9 @@ function perfCandidates(n) {
   return candidates;
 }
 
-function probedRun(input) {
+function probedRun(input, countOps = false) {
   const res = spawnSync(process.execPath, ['--import', PROBE_URL, TOOL], {
+    env: { ...process.env, PROBE_COUNT_OPS: countOps ? '1' : '0' },
     input: JSON.stringify(input),
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
@@ -135,7 +151,7 @@ function probedRun(input) {
 /** Min-of-ROUNDS CPU measurements for each candidate count, interleaved. */
 function measure(sizes, rounds = 3) {
   const inputs = sizes.map((n) => ({ query: 'foobar', candidates: perfCandidates(n) }));
-  const best = sizes.map(() => ({ calibMs: Infinity, workMs: Infinity }));
+  const best = sizes.map(() => ({ calibMs: Infinity, workMs: Infinity, ops: 0 }));
   for (let r = 0; r < rounds; r += 1) {
     inputs.forEach((input, k) => {
       const m = probedRun(input);
@@ -143,6 +159,8 @@ function measure(sizes, rounds = 3) {
       best[k].workMs = Math.min(best[k].workMs, m.workMs);
     });
   }
+  // One separate, instrumented run per size for the operation count (identical on every run).
+  inputs.forEach((input, k) => { best[k].ops = probedRun(input, true).ops; });
   return best;
 }
 
@@ -162,17 +180,17 @@ test('10,000 candidates score and sort in under 10x a calibrated CPU baseline', 
   );
 });
 
-// Linear in the candidate count: 10x the candidates must cost well under
-// 25x the work (fixed startup cost, measured with no candidates, subtracted).
-// Observed ~6-8x; a quadratic regression would be ~100x.
-test('scoring scales linearly: 10x the candidates costs under 25x the CPU', () => {
+// Linear in the candidate count: 10x the candidates must cost well under 25x
+// the work, counted in operations (DP cells allocated + sort comparisons, fixed
+// startup subtracted), so machine load cannot move it. Observed ~10.6x (the
+// sort adds a log factor); a quadratic regression would be ~100x.
+test('scoring scales linearly: 10x the candidates costs under 25x the operations', () => {
   const [empty, small, big] = perf;
-  const smallWork = Math.max(small.workMs - empty.workMs, 1);
-  const bigWork = big.workMs - empty.workMs;
-  const ratio = bigWork / smallWork;
+  assert.ok(small.ops - empty.ops > 1000, `the counter sees the work (1k candidates: ${small.ops - empty.ops} ops)`);
+  const ratio = (big.ops - empty.ops) / (small.ops - empty.ops);
   assert.ok(
     ratio < 25,
-    `1k -> 10k candidates went ${smallWork.toFixed(1)}ms -> ${bigWork.toFixed(1)}ms CPU (${ratio.toFixed(2)}x, expected < 25x)`,
+    `1k -> 10k candidates went ${small.ops - empty.ops} -> ${big.ops - empty.ops} operations (${ratio.toFixed(2)}x, expected < 25x)`,
   );
 });
 

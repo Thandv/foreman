@@ -684,9 +684,9 @@ export function formatSkillList(catalog: SkillCatalog = loadSkills()): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** The one line `foreman doctor` prints. */
-export function skillsDoctorLine(catalog: SkillCatalog = loadSkills()): string {
-  if (!catalog.dir) return 'skills: off (FOREMAN_SKILLS_DIR is not set)';
-  return `skills: ${catalog.dir} — ${catalog.skills.length} loaded, ${catalog.refused.length} refused` +
+/** What `foreman doctor`'s skills lines say for one process's catalog (the daemon's, and the shell's: doctorEnv.ts). */
+export function skillsSummary(catalog: SkillCatalog = loadSkills()): string {
+  if (!catalog.dir) return 'off (FOREMAN_SKILLS_DIR is not set)';
+  return `${catalog.dir} — ${catalog.skills.length} loaded, ${catalog.refused.length} refused` +
     `${catalog.refused.length ? ' (run: foreman skills)' : ''}`;
 }

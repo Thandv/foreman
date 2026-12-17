@@ -5,6 +5,8 @@ import type { Store } from './queue.ts';
 import type { RunEvent } from './types.ts';
 
 const DAY_MS = 86_400_000;
+/** How long one post to FOREMAN_TRACE_SINK may take before it is abandoned. */
+const SINK_TIMEOUT_MS = 5_000;
 const TRACE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 export interface TracerOptions {
@@ -18,6 +20,8 @@ export interface TracerOptions {
   flushMs?: number;
   /** …or as soon as this many bytes are buffered. */
   flushBytes?: number;
+  /** A post to the collector is dropped after this long. Defaults to SINK_TIMEOUT_MS. */
+  sinkTimeoutMs?: number;
 }
 
 /**
@@ -37,6 +41,7 @@ export class Tracer {
   private readonly retainDays: number;
   private readonly flushMs: number;
   private readonly flushBytes: number;
+  private readonly sinkTimeoutMs: number;
   private readonly sink: string | undefined;
   private readonly onEvent: (ev: RunEvent) => void;
   private day = '';
@@ -52,6 +57,7 @@ export class Tracer {
     this.retainDays = Math.max(1, opts.retainDays ?? config.traceRetainDays);
     this.flushMs = opts.flushMs ?? 1_000;
     this.flushBytes = opts.flushBytes ?? 64 * 1024;
+    this.sinkTimeoutMs = opts.sinkTimeoutMs ?? SINK_TIMEOUT_MS;
     fs.mkdirSync(this.dir, { recursive: true });
     this.sink = process.env['FOREMAN_TRACE_SINK'];
     this.onEvent = (ev) => this.write(ev);
@@ -148,6 +154,7 @@ export class Tracer {
           ...(process.env['FOREMAN_TRACE_KEY'] ? { authorization: `Bearer ${process.env['FOREMAN_TRACE_KEY']}` } : {}),
         },
         body: JSON.stringify({ source: 'foreman', ...ev }),
+        signal: AbortSignal.timeout(this.sinkTimeoutMs),
       }).catch(() => {});
     }
   }

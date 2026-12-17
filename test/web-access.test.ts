@@ -124,8 +124,10 @@ test('a worker whose playbook does not grant the web is denied it (a repo settin
     const researchDeny = deny({ testCmd: null, playbook: 'research', sensitivity: 'S1' });
     assert.ok(!researchDeny.includes('WebFetch') && !researchDeny.includes('WebSearch'), 'granted: neither denied (deny beats allow)');
     assert.deepEqual(workerWebTools({ playbook: 'research' }), [], 'no sensitivity: no web');
-    const task = probeTask({ title: 'T', prompt: 'p', playbook: 'software', role: 'dev', runner: 'claude-code' });
-    assert.doesNotMatch(shellBrief(task), /use the wrapper:[^.]*WebFetch/, 'the brief lists only shell commands as use-the-wrapper');
+    const task = probeTask({ title: 'T', prompt: 'p', playbook: 'software', role: 'dev', runner: 'claude-code', testCmd: 'npm test' });
+    const brief = shellBrief(task);
+    assert.match(brief, /wait for a slot the same way: npm test/, 'the suite commands are listed');
+    assert.doesNotMatch(brief, /wait for a slot the same way:[^.]*WebFetch/, 'the brief lists only shell commands as suites');
   });
 });
 

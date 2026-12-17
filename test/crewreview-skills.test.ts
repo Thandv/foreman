@@ -74,6 +74,15 @@ const task = probeTask({ title: 'T', prompt: 'the brief', playbook: 'soft', role
 
 const GOLDEN = path.join(import.meta.dirname, 'fixtures', 'crew-review-no-skills.golden.txt');
 
+test('the review contract limits issues to shipped-behaviour defects and sends test hardening to the critique', async () => {
+  await world([{ role: 'architect', style: 'code-review' }], ({ pb }) => {
+    const prompt = buildReviewPrompt(pb, pb.reviewers[0]!, task, 'diff body').replace(/\s+/g, ' ');
+    assert.match(prompt, /File an issue ONLY for a defect in shipped behaviour/);
+    assert.match(prompt, /Never file one to make a test stronger, more hermetic or more observable/);
+    assert.match(prompt, /those go in the critique only/);
+  });
+});
+
 test('a reviewer with no skills field gets the prompt main built, byte for byte', async () => {
   await world([{ role: 'architect', style: 'code-review' }], ({ pb }) => {
     const prompt = buildReviewPrompt(pb, pb.reviewers[0]!, task, 'diff body');

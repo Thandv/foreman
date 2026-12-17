@@ -8,6 +8,7 @@ import { debug, errType, swallowed } from './debug.ts';
 import { memoryWarning, modelSizeGb, readMemory } from './memory.ts';
 import { loadPersonas, personaServerUrl } from './align/personas.ts';
 import { cloudDown, cloudFallback, localOnly, localOnlyMode, setCloudDown } from './localOnly.ts';
+import { ownerIsolationArgs } from './runners/claudeIsolation.ts';
 
 const rawExecFile = promisify(execFile);
 
@@ -606,14 +607,12 @@ async function runClaudeCli(
     '-p', prompt,
     '--model', model,
     '--output-format', 'json',
-    // A judge answers from the prompt; it does not go looking. Without this the
-    // model reaches for Read, the headless session cannot serve it, and the CLI
-    // returns {"is_error":true,"stop_reason":"tool_use"} — the same failure
-    // already fixed in ownerCall, which this path did not inherit because it
-    // was written separately.
     '--max-turns', '3',
-    '--disallowed-tools',
-    'Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Task', 'NotebookEdit',
+    // A judge answers from the prompt; it does not go looking. Offered no
+    // tools, no MCP servers and no user settings or CLAUDE.md, the model cannot
+    // reach for Read and get {"is_error":true,"stop_reason":"tool_use"} back
+    // from a headless session — the same lane, and the same helper, as ownerCall.
+    ...ownerIsolationArgs(),
   ];
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), opts.timeoutMs);

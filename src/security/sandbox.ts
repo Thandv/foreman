@@ -4,8 +4,8 @@
  * real repo's `.git`, the operator's home, Foreman's database, or call the control port. Under `sandbox-exec` it can
  * write only its jail and its private temp/home, read nothing a person owns, and not open the control port.
  *
- * FOREMAN_SANDBOX=off|tests|all (unset = tests). `off` is the rollback: nothing here runs. The claude-code worker
- * itself is NOT sandboxed by this file yet; `all` is accepted and behaves as `tests` until that lands.
+ * FOREMAN_SANDBOX=off|tests|all (unset = tests). `off` is the rollback: nothing here runs. `tests` leaves the
+ * claude-code worker itself unsandboxed; `all` runs it under profile-worker.sb too (runners/workerSandbox.ts).
  *
  * Rules this file keeps:
  *  - the profile text is never built here. The .sb files beside this one are used as they are; everything that
@@ -299,7 +299,9 @@ export interface WrapOptions {
   realRepo?: string | null;
   /** Extra read-only trees, added to FOREMAN_SANDBOX_RO. */
   readOnly?: string[];
+  /** Worker only: the ticket's CLI state directory, read + write. */
   claudeCfg?: string;
+  /** Worker only: the run's slot socket, connect only. */
   slotSock?: string;
 }
 
@@ -358,8 +360,14 @@ export async function wrap(kind: SandboxKind, opts: WrapOptions, cmd: string, ar
   if (node.root) defs.push(['NODE_ROOT', node.root]);
   ports.forEach((p, i) => defs.push([`DENY_PORT_${i + 1}`, String(p)]));
   for (const a of allowances) defs.push([`ALLOW_${a.toUpperCase()}`, '1']);
-  if (opts.claudeCfg) defs.push(['CLAUDE_CFG', await real(opts.claudeCfg)]);
-  if (opts.slotSock) defs.push(['SLOT_SOCK', await real(opts.slotSock)]);
+  if (sandboxMode() === 'all') defs.push(['STRICT', '1']);
+  if (kind === 'worker') {
+    if (!opts.claudeCfg) throw new SandboxError('the worker sandbox needs the ticket\'s CLI state directory');
+    const src = await real(config.sourceRoot);
+    if (inside(home, path.join(src, 'src'))) throw new SandboxError(`Foreman's home (${home}) is inside its source (${src}/src), which a worker reads`);
+    defs.push(['CLAUDE_CFG', await real(opts.claudeCfg)], ['SRC_ROOT', src]);
+    if (opts.slotSock) defs.push(['SLOT_SOCK', await real(opts.slotSock)]);
+  }
 
   const argv: string[] = [];
   for (const [name, value] of defs) argv.push('-D', `${name}=${value}`);
@@ -439,6 +447,63 @@ export async function selfTest(): Promise<string | null> {
   }
 }
 
+/** `all`: why no worker can start, or null. The token is checked, never returned; the worker profile must start. */
+async function workerProblem(): Promise<string | null> {
+  let dir: string | null = null;
+  try {
+    if ((await sandboxAvailable()) === 'nested') return 'this process is already inside a sandbox';
+    await readWorkerToken();
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'foreman-sbx-'));
+    await wrapChecked('worker', { jail: dir, tmp: dir, home: dir, claudeCfg: dir }, '/usr/bin/true', []);
+    return null;
+  } catch (err) {
+    return (err as Error).message;
+  } finally {
+    if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** FOREMAN_CLAUDE_TOKEN_FILE, or ~/.config/foreman/claude-worker-token. */
+export function workerTokenFile(): string {
+  return process.env['FOREMAN_CLAUDE_TOKEN_FILE']?.trim() || path.join(process.env['HOME'] ?? os.homedir(), '.config', 'foreman', 'claude-worker-token');
+}
+
+/**
+ * The owner-made token a sandboxed worker signs in with, read from its file at every spawn. Throws SandboxError — the
+ * worker then does not start — unless it is a regular file (no symlink), the user's own, mode 0600, holding one
+ * non-empty line, somewhere a sandboxed command cannot read. No message carries any of its content.
+ */
+export async function readWorkerToken(): Promise<string> {
+  const file = workerTokenFile();
+  const bad = (why: string): SandboxError =>
+    new SandboxError(`the claude-code worker's token file ${file} ${why}; with FOREMAN_SANDBOX=all no worker starts without it (docs/security.md, "The worker sandbox")`);
+  if (!path.isAbsolute(file)) throw bad('is not an absolute path');
+  let fh: fs.promises.FileHandle;
+  try {
+    fh = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    throw bad(code === 'ENOENT' ? 'does not exist' : code === 'ELOOP' ? 'is a symlink' : `cannot be opened (${code})`);
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw bad('is not a regular file');
+    if (st.uid !== process.getuid?.()) throw bad('is not owned by you');
+    if ((st.mode & 0o7777) !== 0o600) throw bad(`has mode ${(st.mode & 0o7777).toString(8).padStart(4, '0')}, not 0600`);
+    if (st.size > 4096) throw bad('is too large for a token');
+    const at = short(await real(file));
+    const open = [...envReadOnly(), config.toolbox];
+    for (const tree of open) if (inside(at, short(await real(tree)))) throw bad(`is under ${tree}, which sandboxed commands can read`);
+    if (!PROFILE_CLOSED.some(([c]) => inside(at, c)) && !inside(at, short(await real(config.home)))) throw bad('is where sandboxed commands can read it; keep it under your home');
+    const token = (await fh.readFile('utf8')).trim();
+    if (!token) throw bad('is empty');
+    if (!/^[A-Za-z0-9._~+/=-]{8,}$/.test(token)) throw bad('does not hold one token on one line');
+    return token;
+  } finally {
+    await fh.close();
+  }
+}
+
 /** One line for `foreman doctor` and the serve banner. */
 export async function sandboxSummary(): Promise<string> {
   let mode: SandboxMode;
@@ -450,8 +515,10 @@ export async function sandboxSummary(): Promise<string> {
   if (mode === 'off') return 'sandbox off (FOREMAN_SANDBOX=off): test commands and shell tickets run unconfined';
   const answer = await sandboxAvailable();
   const problem = await selfTest();
-  const covers = 'test commands, checks, shell tickets, run_shell, use_tool, post-merge check; the claude-code worker is NOT sandboxed';
+  const covers = `test commands, checks, shell tickets, run_shell, use_tool, post-merge check; ${mode === 'all' ? 'the claude-code worker, signed in by the owner\'s token file; codex-cli workers are NOT sandboxed' : 'the claude-code worker is NOT sandboxed'}`;
   if (problem) return `sandbox ${mode}: FAILING — ${problem}`;
+  const worker = mode === 'all' ? await workerProblem() : null;
+  if (worker) return `sandbox all: FAILING — claude-code workers will NOT start (they never run unsandboxed in this mode): ${worker}`;
   if (answer === 'nested') return `sandbox ${mode}: this process is already inside a sandbox; commands run under that one`;
   let ports: string;
   let extra: string;

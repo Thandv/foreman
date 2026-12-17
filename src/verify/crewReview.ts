@@ -1,5 +1,5 @@
 import { trackedListing } from '../assistant/repoBrief.ts';
-import { literalNote, ungroundedLiterals } from './literals.ts';
+import { checkLiteralsAsync, literalNote } from './literals.ts';
 import { abortCause } from '../abort.ts';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -98,7 +98,7 @@ export interface CrewReviewOptions {
  * Bump when a style template or the reply contract changes: it is part of the
  * cache key, so a change invalidates every stale cached review.
  */
-export const CREW_REVIEW_VERSION = 4;
+export const CREW_REVIEW_VERSION = 5;
 
 /** Runaway-spawning cap from the plan: five issues per verdict, never more. */
 export const MAX_ISSUES = 5;
@@ -212,9 +212,16 @@ const SHARED_CONTRACT = [
   '{"verdict":"pass"|"fail","critique":"...","issues":[{"title":"...","prompt":"...","severity":"blocker"|"normal","role":"..."}]}',
   '- critique is what the author must act on, in your own voice. On a fail it must be specific enough to revise against.',
   `- issues are follow-up work items worth their own ticket — at most ${MAX_ISSUES}, each with a self-contained prompt.`,
+  '  File an issue ONLY for a defect in shipped behaviour (a bug, a security or privacy gap, data loss, a crash or hang,',
+  '  or wrong output a user or operator would hit) in code outside the test tree. Never file one to make a test',
+  '  stronger, more hermetic or more observable, for a refactor or "do X in one place", for docs polish or a docs-truth',
+  '  check, for a "verify/confirm/check that…" ticket, or about a test fixture or helper: those go in the critique only.',
   '- never file an issue about a file, section or artifact you were not shown or could not open. If something you',
   '  expected is missing, say so in the critique; a ticket to chase it sends the next worker hunting for nothing.',
   '- severity "blocker" means this cannot ship as-is; anything smaller is "normal".',
+  '- a blocker the worker cannot act on from its worktree — a fault in Foreman or its environment, a rebase or merge,',
+  '  the state of another ticket, data the worker cannot read — starts its title with "(operator)": the review is then',
+  '  held for the operator instead of sent back to the worker.',
   '- role is the crew role that should pick the issue up. issues may be empty.',
   `- ${OPERATOR_CHECKS}`,
   '- Demand behaviour, not exact source text. If a demand needs a test to find a literal string in the source,',
@@ -515,8 +522,8 @@ const REVIEWER_ROLE_BYTES = 4_000;
  * review standards never reached a review: the prompt carried only the style
  * brief, so whatever a playbook said its senior or architect checks when
  * reviewing was read by nobody. Static per role, so it sits with the style and
- * the prompt cache still hits. The reviewer runs with no tools; the header says
- * so, so a role prompt written for a reviewer that can run things is read as
+ * the prompt cache still hits. The reviewer is offered no tools, no MCP servers and
+ * no user settings or CLAUDE.md; the header says so, so a role prompt written for a reviewer that can run things is read as
  * "reason it through from what is shown". A role's "Report back" is written for
  * a worker's prose report and grades findings critical/important/minor; the
  * reply here is JSON whose issue severity is only blocker or normal (anything
@@ -528,7 +535,7 @@ export function reviewerRoleBlock(pb: Playbook, role: string): string {
   if (!text) return '';
   return (
     `YOUR ROLE (${role}, from the ${pb.id} playbook). You are reviewing, so its reviewing guidance applies. ` +
-    'You have no tools in this review: judge from what this prompt shows you, and say what you could not check. ' +
+    'You have no tools in this review, no MCP servers and no user settings or CLAUDE.md: judge from what this prompt shows you, and say what you could not check. ' +
     'Where it says how to report, the reply contract below decides the shape: findings, their severity and what you ' +
     'could not check go in the critique, and an issue is severity "blocker" (a critical finding) or "normal".\n' +
     boundBrief(text, REVIEWER_ROLE_BYTES, 'reviewer-role')
@@ -1105,6 +1112,16 @@ export function formatDroppedIssues(events: RunEvent[]): string {
 /** Tag on a follow-up only the operator can do; the board lists it in 'Yours to do' (assignee human). */
 export const OPERATOR_TAG = '(operator)';
 
+/**
+ * A blocker no worker can act on from its worktree: the reviewer tagged it "(operator)" (a Foreman or environment
+ * fault, a rebase, another ticket's state, data the worker cannot read), or it asks for work on a host this one is
+ * not.
+ */
+function isOperatorBlocker(issue: CrewIssue): boolean {
+  return issue.severity === 'blocker' &&
+    (issue.title.startsWith(OPERATOR_TAG) || hostImpossibleReason(`${issue.title}\n${issue.prompt}`) !== null);
+}
+
 const OS_NAMES: Record<string, NodeJS.Platform> = { linux: 'linux', windows: 'win32', macos: 'darwin', 'mac os': 'darwin', darwin: 'darwin' };
 // A request to do something somewhere: the verb opens a clause ("Recapture …", "…; re-run …", "Please verify …").
 // "crashes on Linux", "taken on macOS", "make it work on Windows" open with no such verb and stay with a worker.
@@ -1575,7 +1592,9 @@ export async function crewReview(opts: CrewReviewOptions): Promise<CrewVerdict |
   // Read from the PRE-slice set: the cap decides what gets FILED, never what
   // gets HEARD, so a flood of normals cannot push a later blocker off the end
   // and out of the verdict.
-  const blockers = raised.filter((i) => i.severity === 'blocker');
+  // A blocker the worker cannot act on is the operator's: it holds the review below, never fails it into a repair.
+  const forOperator = raised.filter(isOperatorBlocker);
+  const blockers = raised.filter((i) => i.severity === 'blocker' && !forOperator.includes(i));
   if (verdict === 'pass' && blockers.length) {
     // A blocker cannot ride a pass: the reviewer said this cannot ship as-is.
     verdict = 'fail';
@@ -1588,7 +1607,8 @@ export async function crewReview(opts: CrewReviewOptions): Promise<CrewVerdict |
   // met as written. Said here, it reaches the chair's evidence and, through
   // the critique, the next repair round's notes.
   if (verdict === 'fail' && opts.treeDir) {
-    const missing = ungroundedLiterals(critiques.join('\n'), opts.treeDir);
+    const { missing, note } = await checkLiteralsAsync(critiques.join('\n'), opts.treeDir);
+    if (note) onNote?.(note);
     if (missing.length) {
       critiques.push(literalNote(missing));
       onNote?.(`crew review demands ${missing.length} source string(s) found nowhere in the tree`);
@@ -1673,7 +1693,8 @@ export async function crewReview(opts: CrewReviewOptions): Promise<CrewVerdict |
   // go into the critique — which becomes the repair notes — and only
   // normal-severity follow-ups are filed.
   const replayed = new Set(usable.filter((r) => r.cached).flatMap((r) => r.issues));
-  const repairedInPlace = verdict === 'fail' ? issues.filter((i) => i.severity === 'blocker') : [];
+  // A review held for the operator runs no repair, so its other blockers are listed for the operator below instead.
+  const repairedInPlace = verdict === 'fail' && !forOperator.length ? issues.filter((i) => i.severity === 'blocker') : [];
   if (repairedInPlace.length) {
     critiques.push(
       'BLOCKERS TO FIX IN THIS REPAIR (not filed as separate tickets):\n' +
@@ -1697,7 +1718,20 @@ export async function crewReview(opts: CrewReviewOptions): Promise<CrewVerdict |
   // rest. A fail stands: a defect seen in part of the work is still a defect.
   const excerptReaders = verdict === 'pass' ? usable.filter((r) => r.excerpt) : [];
   const recorded: CouncilVerdict =
-    verdict === 'pass' && (held.length || owed.length || lostReviewers.length || excerptReaders.length) ? 'split' : verdict;
+    forOperator.length ||
+    (verdict === 'pass' && (held.length || owed.length || lostReviewers.length || excerptReaders.length)) ? 'split' : verdict;
+  if (forOperator.length) {
+    critiques.push(
+      'FOREMAN CHECK (deterministic): FOR THE OPERATOR — the review raised blocker(s) the worker cannot act on from its ' +
+        'worktree. A repair round would deliver nothing: held for a person.\n' +
+        forOperator.map((i) => `- ${i.title.replace(`${OPERATOR_TAG} `, '')}: ${i.prompt}`).join('\n') +
+        (blockers.length
+          ? '\nThe review\'s other blockers, not repaired or filed (name them in a retry note to have them done):\n' +
+            blockers.map((i) => `- ${i.title}: ${i.prompt}`).join('\n')
+          : ''),
+    );
+    onNote?.(`crew review held for a person: ${forOperator.length} blocker(s) only the operator can act on`);
+  }
   if (owed.length) {
     critiques.push(
       `FOREMAN CHECK (deterministic): a chair passed this work, but the reviewer's own acceptance status has ` +
@@ -1754,7 +1788,9 @@ export async function crewReview(opts: CrewReviewOptions): Promise<CrewVerdict |
   // paid for, and a replay on every repair/retry round would file them again.
   // At depth nothing is filed, so a replayed issue left over is dropped
   // (recorded) like a fresh one rather than vanishing.
-  const fresh = issues.filter((i) => (tooDeep || !replayed.has(i)) && !repairedInPlace.includes(i));
+  // A held review files none of its blockers: the operator decides on them.
+  const fresh = issues.filter((i) => (tooDeep || !replayed.has(i)) && !repairedInPlace.includes(i) &&
+    !(forOperator.length && i.severity === 'blocker'));
   // Cancellation between the verdict and the filing still spawns work nobody
   // asked for; the verdict row above is the last state a canceled run writes.
   const filed = halted(opts.signal) ? [] : fileIssues(store, task, pb, fresh, { branch: opts.branch, runId }, onNote);

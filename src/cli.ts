@@ -10,13 +10,15 @@ import {
   backupMb, backupNow, backupSettings, requireNoInterruptedRestore, restoreFrom, sameDiskWarning,
 } from './backup.ts';
 import { runDrill } from './drill.ts';
-import { localOnly, modeSummary } from './localOnly.ts';
+import { recordIndependentReview } from './verify/independentReview.ts';
+import { localOnly, modeNotice, modeSummary } from './localOnly.ts';
 import { sandboxSummary } from './security/sandbox.ts';
 import { probeCloud } from './models.ts';
 import { skillVariantFor, tierModel } from './roles.ts';
 import { workerSuiteInJail } from './doctorJail.ts';
-import { doctorTimingLine } from './doctorTiming.ts';
-import { formatSkillList, skillBlock, skillsDoctorLine, skillsFor } from './skills.ts';
+import { DOCTOR_DEADLINE_MS, doctorTimingLine } from './doctorTiming.ts';
+import { SHELL_ENV, whoseLines } from './doctorEnv.ts';
+import { formatSkillList, skillBlock, skillsFor, skillsSummary } from './skills.ts';
 import { stopDaemon, systemDescribe, systemListeners } from './daemonOwner.ts';
 import { Store } from './queue.ts';
 import { serve } from './daemon.ts';
@@ -61,6 +63,8 @@ const USAGE = `foreman — parallel agent mission control
   foreman landed <taskId> --commit <sha> [--by <ticketId>] [--note <text>]
                                           record work you landed by hand: the ticket becomes done and its
                                           dependents are revived (refused unless the commit is on the base branch)
+  foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>
+                                          record your independent review of the latest run's tree (no daemon)
   foreman deps <taskId> --drop <depId>    drop one dependency edge (refused on a running ticket; there is no --add)
   foreman approve <taskId> [--note <text>] accept the staged artifacts (waits for the merge and its check)
                                           --as-is <tree sha> lands work that changed after its review, by naming
@@ -185,8 +189,10 @@ Env: FOREMAN_HOME, FOREMAN_PORT, FOREMAN_MAX_WORKERS, FOREMAN_DB, FOREMAN_CLAUDE
      FOREMAN_SANDBOX=off|tests|all (default tests: test commands, playbook checks, shell tickets, run_shell, use_tool and
      the post-merge check run under sandbox-exec — they write only their jail and a private temp/home, read nothing
      under /Users but the jail (and, read-only, a worktree jail's real .git), and cannot reach the daemon's port. The claude-code worker itself is NOT sandboxed
-     yet; all behaves as tests. off = no sandbox, the rollback. If sandbox-exec cannot be used the run fails,
+     in this mode; all sandboxes it too, signed in by FOREMAN_CLAUDE_TOKEN_FILE. off = no sandbox, the rollback. If sandbox-exec cannot be used the run fails,
      and serve refuses to start),
+     FOREMAN_CLAUDE_TOKEN_FILE (the sandboxed worker's sign-in under all: your own file, mode 0600, default
+     ~/.config/foreman/claude-worker-token; without it no worker starts),
      FOREMAN_SANDBOX_RO (up to 4 extra read-only trees for sandboxed commands, colon-separated; one that is or contains
      /Users, your home, a temp dir, Foreman's home or the real repository is refused — name the subtree),
      FOREMAN_SANDBOX_DENY_PORTS (up to 4 loopback ports closed besides the daemon's; default 8000,8001,8002,3010),
@@ -357,14 +363,30 @@ function apiCallLong(path: string, body: unknown): Promise<any> {
   });
 }
 
-async function apiCall(path: string, init?: RequestInit): Promise<any> {
+/**
+ * Seconds apiCall waits for the daemon's answer (FOREMAN_API_TIMEOUT_S
+ * overrides). Everything that goes through apiCall is a ledger read or a quick
+ * write; a request that waits on a model call or a long job uses apiCallLong.
+ */
+const API_TIMEOUT_MS = (() => {
+  const s = Number(process.env['FOREMAN_API_TIMEOUT_S']);
+  // AbortSignal.timeout wants a whole number of ms, and a timer cannot exceed 2^31-1.
+  return s > 0 ? Math.min(2_147_483_647, Math.max(1, Math.round(s * 1000))) : 120_000;
+})();
+// doctor waits for the daemon's own model-check deadline, so its request gets that plus this margin.
+const DOCTOR_WAIT_MARGIN_MS = 30_000;
+
+/** `timeoutMs` is a per-call bound for a caller that legitimately waits longer than the default. */
+async function apiCall(path: string, init?: RequestInit, timeoutMs: number = API_TIMEOUT_MS): Promise<any> {
   let res: Response;
   try {
     res = await fetch(`${base}${path}`, {
       ...init,
       headers: init?.body ? { 'content-type': 'application/json' } : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
+    if ((err as Error).name === 'TimeoutError') throw new Error(`daemon did not answer within ${timeoutMs / 1000} s`);
     // A bare `catch {}` here reported every failure as "is foreman serve
     // running?" — including a request to a daemon that was demonstrably up and
     // forty minutes into its uptime. Six re-reviews were reported as a dead
@@ -383,7 +405,16 @@ async function apiCall(path: string, init?: RequestInit): Promise<any> {
     }
     throw new Error(`cannot reach foreman at ${base} — is 'foreman serve' running?`);
   }
-  const body = await res.json().catch(() => ({}));
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (err) {
+    // Same signal governs the body: a daemon that sent headers and stalled must not read as an empty answer.
+    if ((err as Error).name === 'TimeoutError') throw new Error(`daemon did not answer within ${timeoutMs / 1000} s`);
+    text = '';
+  }
+  let body: any;
+  try { body = JSON.parse(text); } catch { body = {}; }
   if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
   return body;
 }
@@ -847,12 +878,16 @@ async function main(): Promise<number> {
       const state = await apiCall('/api/state');
       const closed = ['done', 'failed', 'rejected', 'canceled'];
       const tasks = (state.tasks as Task[]).filter((t) => args.flags['all'] || !closed.includes(t.status));
+      // The daemon's mode as the daemon reports it, never this process's: a claude-code ticket queued while the
+      // daemon has fallen back waits, and a board that does not say so reads as idle.
+      const notice = modeNotice(state.mode, state.tasks as Task[]);
+      const modeLine = notice ? `${notice}\n` : '';
       if (!tasks.length) {
         // The archived count belongs here more than anywhere: an empty board
         // with a full archive reads as lost work unless it says otherwise.
         process.stdout.write(
           'no tasks' +
-          (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n',
+          (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n' + modeLine,
         );
         return 0;
       }
@@ -863,7 +898,7 @@ async function main(): Promise<number> {
       const w = state.workers;
       process.stdout.write(
         `\n${w.active}/${w.max} workers busy` + (w.verifying ? `, ${w.verifying} verifying` : '') +
-        (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n',
+        (state.archivedCount ? `  ·  ${state.archivedCount} archived (foreman archive)` : '') + '\n' + modeLine,
       );
       return 0;
     }
@@ -979,6 +1014,27 @@ async function main(): Promise<number> {
       }
       return 0;
     }
+    case 'attach-review': {
+      // In-process, like `drill`: it writes the record and an artifact row; no daemon is involved.
+      const taskId = args._[1];
+      const usage = 'usage: foreman attach-review <taskId> --verdict land|fix|reject --tree <sha>';
+      if (!taskId) throw new Error(usage);
+      for (const key of ['verdict', 'tree']) {
+        if (args.flags[key] === true) throw new Error(`--${key} needs its value\n${usage}`);
+      }
+      const verdict = flagStr(args, 'verdict');
+      const tree = flagStr(args, 'tree');
+      if (!verdict || !['land', 'fix', 'reject'].includes(verdict)) throw new Error(`--verdict must be land, fix or reject\n${usage}`);
+      if (!tree || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`--tree must be a 40 to 64 digit lowercase hex git tree id\n${usage}`);
+      const store = new Store(config.dbPath);
+      try {
+        const { runId } = recordIndependentReview(store, taskId, { verdict, tree });
+        process.stdout.write(`recorded: independent review ${verdict} for tree ${tree} on run ${runId}\n`);
+      } finally {
+        store.close();
+      }
+      return 0;
+    }
     case 'landed': {
       const taskId = args._[1];
       const usage = 'usage: foreman landed <taskId> --commit <sha> [--by <ticketId>] [--note <text>]';
@@ -1069,17 +1125,15 @@ async function main(): Promise<number> {
       const ask = args._.slice(1).join(' ').trim();
       if (!ask) throw new Error('usage: foreman ask "<what you want>" [--repo <path>] [--yes]');
       const confirm = Boolean(args.flags['yes']);
-      const d = await apiCall('/api/ask', {
-        method: 'POST',
-        body: JSON.stringify({
-          ask,
-          repo: flagStr(args, 'repo') ?? null,
-          sensitivity: flagStr(args, 'sensitivity'),
-          runner: flagStr(args, 'runner'),
-          budgetUsd: flagStr(args, 'budget') === undefined ? null : Number(flagStr(args, 'budget')),
-          priority: Number(flagStr(args, 'priority') ?? 0),
-          confirm,
-        }),
+      // Planning waits on a model call: no short timeout.
+      const d = await apiCallLong('/api/ask', {
+        ask,
+        repo: flagStr(args, 'repo') ?? null,
+        sensitivity: flagStr(args, 'sensitivity'),
+        runner: flagStr(args, 'runner'),
+        budgetUsd: flagStr(args, 'budget') === undefined ? null : Number(flagStr(args, 'budget')),
+        priority: Number(flagStr(args, 'priority') ?? 0),
+        confirm,
       });
       const plan = d.plan;
       process.stdout.write(`plan${plan.degraded ? ' (degraded)' : ''}: ${plan.notes || plan.ask}\n\n`);
@@ -1189,15 +1243,13 @@ async function main(): Promise<number> {
     case 'improve': {
       const confirm = Boolean(args.flags['yes']);
       const allowCore = Boolean(args.flags['allow-core']);
-      const d = await apiCall('/api/improve', {
-        method: 'POST',
-        body: JSON.stringify({
-          area: flagStr(args, 'area') ?? null,
-          confirm,
-          allowCore,
-          budgetUsd: flagStr(args, 'budget') === undefined ? undefined : Number(flagStr(args, 'budget')),
-          runner: flagStr(args, 'runner'),
-        }),
+      // The proposal waits on a model call: no short timeout.
+      const d = await apiCallLong('/api/improve', {
+        area: flagStr(args, 'area') ?? null,
+        confirm,
+        allowCore,
+        budgetUsd: flagStr(args, 'budget') === undefined ? undefined : Number(flagStr(args, 'budget')),
+        runner: flagStr(args, 'runner'),
       });
       const p = d.proposal;
       process.stdout.write(`proposal${p.degraded ? ' (degraded)' : ''}: ${p.title}\n  area: ${p.area}\n  why:  ${p.rationale}\n\n`);
@@ -1662,12 +1714,10 @@ async function main(): Promise<number> {
       throw new Error('usage: foreman tools ls|show|rm|quarantine|release [<name>]');
     }
     case 'prune': {
-      const r = await apiCall('/api/prune', {
-        method: 'POST',
-        body: JSON.stringify({
-          olderThanDays: flagStr(args, 'days') === undefined ? undefined : Number(flagStr(args, 'days')),
-          keepDepsCaches: flagStr(args, 'keep-deps') === undefined ? undefined : Number(flagStr(args, 'keep-deps')),
-        }),
+      // Removing many branches and caches can take minutes: no short timeout.
+      const r = await apiCallLong('/api/prune', {
+        olderThanDays: flagStr(args, 'days') === undefined ? undefined : Number(flagStr(args, 'days')),
+        keepDepsCaches: flagStr(args, 'keep-deps') === undefined ? undefined : Number(flagStr(args, 'keep-deps')),
       });
       process.stdout.write(`removed ${r.removed.length} branch(es); kept ${r.kept.length} still awaiting a decision\n`);
       for (const b of r.removed) process.stdout.write(`  - ${b}\n`);
@@ -1751,69 +1801,88 @@ async function main(): Promise<number> {
       // doctor's own loads as warm (a boot warm that failed everywhere still showed every model).
       process.stdout.write(`${doctorTimingLine()}\n`);
       const resident = await residentSummary();
-      const d = await apiCall('/api/doctor');
-      // As THIS shell's environment has it: the daemon reads FOREMAN_SANDBOX from its own, at start.
-      process.stdout.write(`${await sandboxSummary()}\n`);
-      process.stdout.write(
-        `home ${d.home}   workers ${d.workers.active}/${d.workers.max}` +
-          `   verify lane ${d.workers.verifying}/${d.workers.verifyLane}\n`,
-      );
-      // The cutover block goes first because it is what an operator checking
-      // readiness is here for; everything below is detail underneath it.
-      process.stdout.write(
-        `mode ${d.mode ?? (d.localOnly ? 'LOCAL-ONLY (no cloud models)' : 'mixed (cloud models allowed)')}\n` +
-        `${d.memory ? `⚠ ${d.memory}\n` : ''}` +
-        `   tiers owner=${d.tiers.owner} senior=${d.tiers.senior} worker=${d.tiers.worker}\n`,
-      );
-      if (d.personas?.length) {
-        process.stdout.write('\nadopted personas:\n');
-        for (const p of d.personas) {
-          // A persona that is adopted but not served is the one state worth
-          // shouting about: routing already points at it.
-          process.stdout.write(
-            `  ${p.serving ? 'ok  ' : 'DOWN'} ${String(p.alias).padEnd(20)} ${p.url}` +
-            `${p.serving ? '' : `  — nothing is listening; run: foreman persona serve ${p.id}`}\n`,
-          );
-        }
-      }
-      process.stdout.write(`spend today $${d.budget.spentToday.toFixed(4)} of $${d.budget.dailyCapUsd.toFixed(2)} cap\n\nmodels:\n`);
-      for (const m of d.models) {
+      // null when no daemon answered: then every line is this shell's own, and doctor still exits 1.
+      const d = await apiCall('/api/doctor', undefined, DOCTOR_DEADLINE_MS + DOCTOR_WAIT_MARGIN_MS).catch((err: unknown) => {
+        process.stdout.write(`daemon: ${(err as Error).message}\nevery line below describes ${SHELL_ENV}, not the daemon's\n`);
+        return null;
+      });
+      // This shell's own mode, beside the daemon's: its Claude CLI sign-in and FOREMAN_LOCAL_ONLY need not be the
+      // daemon's. A fresh process holds no down state, so this is `claude auth status` alone, never a model call.
+      await probeCloud().catch(() => null);
+      process.stdout.write(whoseLines('sandbox', await sandboxSummary(), d && d.sandbox).map((line) => `${line}\n`).join(''));
+      if (d) {
         process.stdout.write(
-          `  ${m.ok ? 'ok  ' : 'DOWN'} ${m.alias.padEnd(14)} ${m.provider}/${m.model}${m.local ? ' [local]' : ''}` +
-            `${m.ok ? ` ${m.latencyMs}ms` : ` — ${m.error}`}\n`,
+          `home ${d.home}   workers ${d.workers.active}/${d.workers.max}` +
+            `   verify lane ${d.workers.verifying}/${d.workers.verifyLane}\n`,
         );
       }
-      process.stdout.write('\nrunners:\n');
-      for (const r of d.runners) {
-        process.stdout.write(`  ${r.ok ? 'ok  ' : 'n/a '} ${r.id.padEnd(14)}${r.ok ? '' : ` — ${r.reason}`}\n`);
+      // The cutover block goes first because it is what an operator checking
+      // readiness is here for; everything below is detail underneath it. The
+      // daemon's tiers stay under the daemon's mode; this shell's mode, where it
+      // differs, comes after them (doctorEnv.ts).
+      const [modeFirst, ...modeRest] = whoseLines(
+        'mode',
+        modeSummary(),
+        d && (d.mode ?? (d.localOnly ? 'LOCAL-ONLY (no cloud models)' : 'mixed (cloud models allowed)')),
+      );
+      process.stdout.write(
+        `${modeFirst}\n` +
+        (d
+          ? `${d.memory ? `⚠ ${d.memory}\n` : ''}` +
+            `   tiers owner=${d.tiers.owner} senior=${d.tiers.senior} worker=${d.tiers.worker}\n`
+          : '') +
+        modeRest.map((line) => `${line}\n`).join(''),
+      );
+      if (d) {
+        if (d.personas?.length) {
+          process.stdout.write('\nadopted personas:\n');
+          for (const p of d.personas) {
+            // A persona that is adopted but not served is the one state worth
+            // shouting about: routing already points at it.
+            process.stdout.write(
+              `  ${p.serving ? 'ok  ' : 'DOWN'} ${String(p.alias).padEnd(20)} ${p.url}` +
+              `${p.serving ? '' : `  — nothing is listening; run: foreman persona serve ${p.id}`}\n`,
+            );
+          }
+        }
+        process.stdout.write(`spend today $${d.budget.spentToday.toFixed(4)} of $${d.budget.dailyCapUsd.toFixed(2)} cap\n\nmodels:\n`);
+        for (const m of d.models) {
+          process.stdout.write(
+            `  ${m.ok ? 'ok  ' : 'DOWN'} ${m.alias.padEnd(14)} ${m.provider}/${m.model}${m.local ? ' [local]' : ''}` +
+              `${m.ok ? ` ${m.latencyMs}ms` : ` — ${m.error}`}\n`,
+          );
+        }
+        process.stdout.write('\nrunners:\n');
+        for (const r of d.runners) {
+          process.stdout.write(`  ${r.ok ? 'ok  ' : 'n/a '} ${r.id.padEnd(14)}${r.ok ? '' : ` — ${r.reason}`}\n`);
+        }
+        process.stdout.write('\nagents:\n');
+        if (!d.agents.length) process.stdout.write('  (none — drop .json or .md defs in $FOREMAN_HOME/agents)\n');
+        for (const a of d.agents) {
+          const warn = a.findings.filter((f: { severity: string }) => f.severity === 'warn').length;
+          process.stdout.write(`  ok   ${a.id.padEnd(14)}${a.model ? a.model.padEnd(14) : ''.padEnd(14)}${a.description.slice(0, 60)}${warn ? `  [${warn} warning(s)]` : ''}\n`);
+        }
+        for (const r of d.refusedAgents) process.stdout.write(`  BLOCKED ${r.id} — ${r.reason}\n`);
       }
-      process.stdout.write('\nagents:\n');
-      if (!d.agents.length) process.stdout.write('  (none — drop .json or .md defs in $FOREMAN_HOME/agents)\n');
-      for (const a of d.agents) {
-        const warn = a.findings.filter((f: { severity: string }) => f.severity === 'warn').length;
-        process.stdout.write(`  ok   ${a.id.padEnd(14)}${a.model ? a.model.padEnd(14) : ''.padEnd(14)}${a.description.slice(0, 60)}${warn ? `  [${warn} warning(s)]` : ''}\n`);
-      }
-      for (const r of d.refusedAgents) process.stdout.write(`  BLOCKED ${r.id} — ${r.reason}\n`);
       const parallelism = await checkOllamaParallelism();
       process.stdout.write(
         `\nollama parallelism: ${parallelism.numParallel ?? 'unknown'}` +
           `${parallelism.ok ? '' : `  ⚠ ${parallelism.advice}`}\n`,
       );
       process.stdout.write(`warm models resident before doctor pinged them: ${resident}\n`);
-      // Read here, from this shell's FOREMAN_SKILLS_DIR: the daemon reads its
-      // own environment, and its /api/doctor does not report skills.
-      process.stdout.write(`${skillsDoctorLine()}\n`);
+      // The daemon's skills (its own FOREMAN_SKILLS_DIR), then this shell's where they differ.
+      for (const line of whoseLines('skills', skillsSummary(), d && d.skills)) process.stdout.write(`${line}\n`);
       process.stdout.write(`${await workerSuiteInJail()}\n`);
-      if (d.bench) {
+      if (d?.bench) {
         process.stdout.write(`\nbench (${new Date(d.bench.measuredAt).toLocaleString()}):\n`);
         for (const m of [...d.bench.models].sort((a: { score: number }, b: { score: number }) => b.score - a.score)) {
           process.stdout.write(`  ${m.alias.padEnd(16)}score ${m.score.toFixed(2)}  ${m.tokensPerSec} tok/s\n`);
         }
         process.stdout.write(`  roster: ${Object.entries(d.bench.roster).map(([k, v]) => `${k}=${v}`).join('  ')}\n`);
-      } else {
+      } else if (d) {
         process.stdout.write('\nno bench yet — run: foreman doctor --bench\n');
       }
-      return 0;
+      return d ? 0 : 1;
     }
     case 'receipts': {
       const taskId = args._[1];
@@ -1883,10 +1952,8 @@ async function main(): Promise<number> {
         return 0;
       }
       if (sub === 'consolidate') {
-        const r = await apiCall('/api/memory/consolidate', {
-          method: 'POST',
-          body: JSON.stringify({ scope: flagStr(args, 'scope') ?? 'global' }),
-        });
+        // Consolidation waits on a model call: no short timeout.
+        const r = await apiCallLong('/api/memory/consolidate', { scope: flagStr(args, 'scope') ?? 'global' });
         process.stdout.write(
           `${r.scope}: read ${r.episodesRead} episode(s) → wrote ${r.factsWritten} fact(s), retired ${r.retired}` +
             `${r.degraded ? ' [degraded]' : ''}\n${r.reason}\n`,
@@ -2148,10 +2215,8 @@ async function main(): Promise<number> {
       if (sub === 'forge') {
         const domain = args._[2];
         if (!domain) throw new Error('usage: foreman playbook forge "<domain>" [--ask "<request>"]');
-        const d = await apiCall('/api/playbooks/forge', {
-          method: 'POST',
-          body: JSON.stringify({ domain, ask: flagStr(args, 'ask') ?? null }),
-        });
+        // Drafting waits on a model call: no short timeout.
+        const d = await apiCallLong('/api/playbooks/forge', { domain, ask: flagStr(args, 'ask') ?? null });
         const p = d.playbook;
         process.stdout.write(`drafted ${p.id}: ${p.description}\n`);
         process.stdout.write(`  roles: ${roleLine(p)}\n`);
@@ -2207,4 +2272,4 @@ const code = await main().catch((err: unknown) => {
   process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
   return 1;
 });
-if (code >= 0) process.exit(code);
+if (code >= 0) process.stdout.write('', () => process.exit(code));

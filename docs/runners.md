@@ -23,7 +23,11 @@ to the local roster, crew tickets use the `api` runner, owner/router calls are s
 already degrades), every gate is yours, and queued `claude-code` tickets **wait** — held, not
 failed, attempts untouched. Codex and gateway models are unaffected. Recovery needs one real
 call to succeed; `auth status` alone cannot prove it (it reports `loggedIn:true` for invalid
-credentials). The board shows a **Claude offline** chip. `FOREMAN_LOCAL_ONLY=0` turns the
+credentials). The board shows a **Claude offline** chip, and `foreman ls` a `mode LOCAL FALLBACK …`
+line under the worker count with how many queued `claude-code` tickets are held (`mode LOCAL-ONLY …`
+under the strict mode). Both are the daemon's mode, never the shell's: `foreman doctor` labels the
+daemon's `mode (daemon): …` and adds `mode (this shell's environment): …` when the shell's own
+sign-in or `FOREMAN_LOCAL_ONLY` would give another answer. `FOREMAN_LOCAL_ONLY=0` turns the
 fallback off; `=1` is the strict mode below.
 
 `FOREMAN_LOCAL_ONLY=1` is the mode for when there is no cloud. Tiers collapse onto the local roster, cloud aliases are

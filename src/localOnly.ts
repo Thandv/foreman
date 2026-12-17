@@ -79,14 +79,47 @@ export function localOnlyLabel(): string {
   return 'FOREMAN_LOCAL_ONLY is set';
 }
 
-/** One line for status output: what mode the model plane is in, and why. */
-export function modeSummary(): string {
-  if (localOnly()) return 'LOCAL-ONLY (FOREMAN_LOCAL_ONLY is set)';
-  if (cloudFallback()) {
-    return `LOCAL FALLBACK — the Claude CLI is unreachable (${cloudDownReason}); Claude-dependent work runs ` +
+/** The model plane's mode as one process holds it. The daemon serves its own as `mode` in GET /api/state. */
+export interface ModeState {
+  localOnly: boolean;
+  fallback: boolean;
+  setting: 'on' | 'off' | 'auto';
+  cloudDown: string | null;
+}
+
+/** This process's mode. */
+export function modeState(): ModeState {
+  return { localOnly: localOnly(), fallback: cloudFallback(), setting: localOnlyMode(), cloudDown: cloudDownReason };
+}
+
+/**
+ * One line for status output: what mode the model plane is in, and why. This process's mode unless one is passed:
+ * the CLI passes the daemon's, because its own Claude CLI sign-in and environment are not the daemon's.
+ */
+export function modeSummary(m: ModeState = modeState()): string {
+  if (m.localOnly) return 'LOCAL-ONLY (FOREMAN_LOCAL_ONLY is set)';
+  if (m.fallback) {
+    return `LOCAL FALLBACK — the Claude CLI is unreachable (${m.cloudDown}); Claude-dependent work runs ` +
       'locally or waits. Sign the CLI in, or set FOREMAN_LOCAL_ONLY=0 to stop falling back';
   }
-  return `mixed (cloud allowed; FOREMAN_LOCAL_ONLY=${localOnlyMode()})`;
+  return `mixed (cloud allowed; FOREMAN_LOCAL_ONLY=${m.setting})`;
+}
+
+/**
+ * `foreman ls`'s line under the worker count, from the daemon's own `mode` and tasks (GET /api/state); null in the
+ * mixed mode. Under the fallback the daemon holds every queued claude-code ticket until the CLI is back
+ * (Scheduler.tick), so the line counts them. Strict local-only holds nothing (admission refuses a hosted-runner
+ * ticket), so its line has no count.
+ */
+export function modeNotice(
+  mode: ModeState | null | undefined,
+  tasks: ReadonlyArray<{ status: string; runner: string }>,
+): string | null {
+  if (!mode || (!mode.localOnly && !mode.fallback)) return null;
+  const line = `mode ${modeSummary(mode)}`;
+  if (mode.localOnly) return line;
+  const held = tasks.filter((t) => t.status === 'queued' && t.runner === 'claude-code').length;
+  return `${line}  ·  ${held} queued claude-code ticket(s) held until the Claude CLI is back`;
 }
 
 /**

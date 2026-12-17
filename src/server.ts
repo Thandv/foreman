@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sandboxSummary } from './security/sandbox.ts';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.ts';
 import { rowToDecision } from './db.ts';
@@ -12,7 +13,7 @@ import { loadCatalog } from './agents.ts';
 import { getPlaybook, loadPlaybooks } from './playbooks.ts';
 import { readBench } from './bench.ts';
 import { effectiveAssignee, envAssignee } from './assign.ts';
-import { cloudDown, cloudFallback, localOnly, localOnlyMode, modeSummary } from './localOnly.ts';
+import { cloudDown, cloudFallback, localOnly, modeState, modeSummary } from './localOnly.ts';
 import { missingTools, tierModel } from './roles.ts';
 import { adoptedPersonas, personaReachable } from './align/personaHealth.ts';
 import { personaServerUrl } from './align/personas.ts';
@@ -42,7 +43,7 @@ import { modelSizeGb, readMemory, residentModels } from './memory.ts';
 import { doctorMemoryNote, pingError, pingRoster, swapNote } from './doctorPlan.ts';
 import { getRunner, runnerIds } from './runners/index.ts';
 import { modelForTask } from './roles.ts';
-import { setTicketSkills } from './skills.ts';
+import { setTicketSkills, skillsSummary } from './skills.ts';
 import { withDroppedIssues } from './verify/crewReview.ts';
 import { acquireVerifySlot, claimRunLease, slotsAhead, VerifyWaitAborted } from './verify/slots.ts';
 import { testTimeoutMs } from './verify/tests.ts';
@@ -343,12 +344,8 @@ function snapshot(store: Store, scheduler: Scheduler): unknown {
       forcedHuman: localOnly() || cloudFallback(),
       waiting: store.awaitingApproval(1000).length,
     },
-    mode: {
-      localOnly: localOnly(),
-      fallback: cloudFallback(),
-      setting: localOnlyMode(),
-      cloudDown: cloudDown(),
-    },
+    // `foreman ls` prints this, never its own process's mode (localOnly.ts modeNotice).
+    mode: modeState(),
     assignee: {
       houseDefault,
       effective: houseDefault ?? envAssignee() ?? 'ai',
@@ -1177,6 +1174,10 @@ export function createServer(store: Store, scheduler: Scheduler): http.Server {
       return json(res, 200, {
         localOnly: localOnly(),
         mode: modeSummary(),
+        // The daemon's own FOREMAN_SKILLS_DIR, which a shell running `foreman doctor` need not share.
+        skills: skillsSummary(),
+        // Likewise its FOREMAN_SANDBOX and token file.
+        sandbox: await sandboxSummary(),
         memory: doctorMemoryNote(await readMemory(), largestSpec ? { name: largestSpec.model, sizeGb: largest } : null, resident),
         tiers: {
           owner: tierModel('owner'),

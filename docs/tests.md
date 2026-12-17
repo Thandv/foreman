@@ -6,7 +6,17 @@ npm test          # the suite alone
 npm run typecheck      # the native compiler (tsgo, @typescript/native-preview), the one the gate runs
 npm run typecheck:tsc  # tsc 5.9, the reference: run it when the two might disagree
 foreman drill     # the live readiness suite — real models, answers checked by code
+npm run live:tool-isolation  # live check of each lane's tool set; NOT part of verify
 ```
+
+`npm run live:tool-isolation` (`scripts/live-tool-isolation.ts`) runs one trivial prompt per lane (owner, worker
+without web, worker with web) through the real `claude` CLI with the exact argument list the code builds
+(`--output-format stream-json --verbose`), reads the init event and compares its tools and MCP servers with the
+expected set (owner: none and no MCP; worker: `Bash, Read, Edit, Write, Glob, Grep, Monitor, TaskStop`, plus
+`WebSearch`/`WebFetch` for the web lane). The worker lanes use the real `claudeCodeSpec.buildArgs`; the owner lane uses the shared `ownerIsolationArgs()` helper
+that `ownerCall` and the judge call both use, plus the output flags, not `ownerCall`'s whole argument list. It needs a signed-in CLI and spends a few requests. It exits 1 on a
+mismatch and prints `SKIP` and exits 0 when no `claude` binary runs (`FOREMAN_CLAUDE_BIN` names it). It lives under
+`scripts/`, not `test/`, and `verify` runs only `test/*.test.ts` and `scripts/checks/*.ts`, so it never runs by itself.
 
 The typecheck step of `verify` (`tsgo --noEmit`, see `scripts/verify.sh`) uses `tsconfig.json`: `strict` and
 `noUncheckedIndexedAccess`, plus `noUnusedLocals` (rejects an unused local or import), `noUnusedParameters`
